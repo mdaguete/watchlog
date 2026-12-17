@@ -113,7 +113,7 @@ func (c *ImageCache) download(url, destPath string) error {
 func (c *ImageCache) CacheAll(urls []string) int {
 	cached := 0
 	for _, url := range urls {
-		if url == "" || c.Exists(url) {
+		if url == "" || c.LocalPath(url) == "" || c.Exists(url) {
 			continue
 		}
 		if _, err := c.Ensure(url); err != nil {

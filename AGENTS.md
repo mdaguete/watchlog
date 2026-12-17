@@ -50,6 +50,9 @@ WatchLog is a self-hosted replacement for TVTime. Multi-user TV show and movie t
 | `internal/pbapp/hooks.go` | Native PocketBase hooks (auth guards, episode/movie counters, stats) |
 | `internal/pbmigrations/migrations.go` | PocketBase Go migrations (collections schema) |
 | `internal/pbmigrations/rules.go` | Collection API rules + numeric ID pattern upgrade |
+| `internal/pbmigrations/views.go` | Native view collections (`dashboard_stats`, `timeline_items`) |
+| `internal/pbmigrations/native_auth.go` | PocketBase native password-reset email template |
+| `internal/handlers/spa_import.go` | SPA JSON import endpoints (TVTime ZIP + Netflix history) |
 | `web/spa/` | SPA frontend (PocketBase JS SDK, hash router) |
 | `internal/handlers/spa_api.go` | JSON endpoints used by the SPA |
 | `internal/db/db.go` | Repository queries over PocketBase collections |

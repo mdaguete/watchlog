@@ -1,12 +1,19 @@
 package handlers
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
 	"github.com/mdaguete/watchlog/internal/auth"
 	"github.com/mdaguete/watchlog/internal/models"
@@ -153,6 +160,229 @@ func TestSPIAPIDashboardTimelineCalendarUpcoming(t *testing.T) {
 	if len(sr["shows"].([]any)) != 1 {
 		t.Errorf("search shows = %v", sr["shows"])
 	}
+}
+
+func TestSPIAPISetupMagicAndInvite(t *testing.T) {
+	h, _, token := newTestHandler(t)
+	var sent int
+	h.DB.App().OnMailerSend().BindFunc(func(e *core.MailerEvent) error { sent++; return nil })
+
+	// Step 2 of setup with admin token.
+	req := bearerRequest("POST", "/api/setup", token, map[string]any{
+		"step": "2", "smtp_url": "smtp://user:pass@localhost:2525/watchlog@example.com",
+		"watchlog_url": "https://watch.example.com/", "registration_enabled": true,
+		"password_enabled": true, "magic_link_enabled": true, "default_login": "password",
+	})
+	w := httptest.NewRecorder()
+	h.APISetup(w, req)
+	if w.Code != 200 {
+		t.Fatalf("setup step2 status = %d body=%s", w.Code, w.Body.String())
+	}
+	if h.DB.GetSetting("setup_complete") != "true" {
+		t.Error("setup_complete not set")
+	}
+	if !h.DB.App().Settings().SMTP.Enabled || h.DB.App().Settings().SMTP.Host != "localhost" {
+		t.Error("SMTP config not synced to PocketBase")
+	}
+
+	// Magic login request + token consumption.
+	h.DB.UpdateUserEmail(1, "test@example.com")
+	req = httptest.NewRequest("POST", "/api/magic-login", bytes.NewBufferString(`{"username":"testuser"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.APIMagicLogin(w, req)
+	if w.Code != 200 || sent != 1 {
+		t.Fatalf("magic login status=%d sent=%d body=%s", w.Code, sent, w.Body.String())
+	}
+	var magicToken string
+	rows, err := h.DB.RawQuery("SELECT token FROM magic_links WHERE user_id = 1 ORDER BY id DESC LIMIT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.Next() {
+		rows.Scan(&magicToken)
+	}
+	rows.Close()
+	if magicToken == "" {
+		t.Fatal("magic link token not created")
+	}
+	req = httptest.NewRequest("GET", "/api/auth/magic?token="+magicToken, nil)
+	w = httptest.NewRecorder()
+	h.APIMagicAuth(w, req)
+	if w.Code != 200 {
+		t.Fatalf("magic auth status = %d body=%s", w.Code, w.Body.String())
+	}
+	var authResp map[string]any
+	decodeJSON(t, w, &authResp)
+	if authResp["token"] == nil {
+		t.Error("magic auth did not return token")
+	}
+
+	// Invitation get + accept.
+	invToken := auth.GenerateToken()
+	if _, err := h.DB.CreateInvitation("invited@example.com", invToken, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest("GET", "/api/invite?token="+invToken, nil)
+	w = httptest.NewRecorder()
+	h.APIInviteGet(w, req)
+	if w.Code != 200 {
+		t.Fatalf("invite get status = %d", w.Code)
+	}
+	req = httptest.NewRequest("POST", "/api/invite", bytes.NewBufferString(`{"token":"`+invToken+`","username":"invited","password":"pass12345"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.APIInviteAccept(w, req)
+	if w.Code != 200 {
+		t.Fatalf("invite accept status = %d body=%s", w.Code, w.Body.String())
+	}
+	if _, err := h.DB.GetUserByUsername("invited"); err != nil {
+		t.Error("invited user not created")
+	}
+
+	// Fresh DB: setup step 1 creates the admin user and returns a PB token.
+	h2, _, _ := newTestHandler(t)
+	h2.DB.DeleteUser(1)
+	req = httptest.NewRequest("POST", "/api/setup", bytes.NewBufferString(`{"step":"1","username":"admin2","email":"a2@example.com","password":"password123","password_confirm":"password123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h2.APISetup(w, req)
+	if w.Code != 200 {
+		t.Fatalf("setup step1 status = %d body=%s", w.Code, w.Body.String())
+	}
+	var setupResp map[string]any
+	decodeJSON(t, w, &setupResp)
+	if setupResp["token"] == nil || setupResp["user"] == nil {
+		t.Errorf("setup step1 response missing token/user: %v", setupResp)
+	}
+	if _, err := h2.DB.GetUserByUsername("admin2"); err != nil {
+		t.Error("admin2 not created")
+	}
+}
+
+func multipartFileRequest(t *testing.T, path, token, field, filename string, content []byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw.Write(content)
+	mw.Close()
+	req := httptest.NewRequest("POST", path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
+func TestSPIAPIImportsAndBackup(t *testing.T) {
+	h, userID, token := newTestHandler(t)
+	h.DB.SetSetting("setup_complete", "true")
+
+	// TVTime ZIP import.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w, _ := zw.Create("followed_tv_show.csv")
+	w.Write([]byte("tv_show_id,tv_show_name,active,archived,created_at\n900,\"Zip Show\",1,0,2024-01-02 03:04:05\n"))
+	zw.Close()
+	req := multipartFileRequest(t, "/api/import", token, "zipfile", "tvtime.zip", zipBuf.Bytes())
+	rec := httptest.NewRecorder()
+	h.APIImportTVTime(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("TVTime import status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var impRes map[string]any
+	decodeJSON(t, rec, &impRes)
+	if impRes["status"] != "ok" {
+		t.Errorf("TVTime import status = %v", impRes)
+	}
+	shows, _ := h.DB.GetUserShowsSorted(userID, "name")
+	if len(shows) != 1 || shows[0].Name != "Zip Show" {
+		t.Errorf("TVTime import did not import show: %+v", shows)
+	}
+
+	// Netflix history: analyze -> list -> get -> update change -> apply -> delete.
+	showID := shows[0].ID
+	h.DB.MarkEpisodeWatched(userID, showID, 1, 1)
+	csv := []byte("Title,Date\n\"Zip Show: Temporada 1: Episodio 1\",\"1/2/24\"\n")
+	req = multipartFileRequest(t, "/api/import/history", token, "csvfile", "ViewingHistory.csv", csv)
+	rec = httptest.NewRecorder()
+	h.APIHistoryAnalyze(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("history analyze status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var histRes map[string]any
+	decodeJSON(t, rec, &histRes)
+	batchID := int64(histRes["batch_id"].(float64))
+	if batchID == 0 {
+		t.Fatal("batch id not returned")
+	}
+
+	req = bearerRequest("GET", "/api/import/history", token, nil)
+	rec = httptest.NewRecorder()
+	h.APIHistoryList(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ViewingHistory.csv") {
+		t.Errorf("history list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = bearerRequest("GET", "/api/import/history/"+itoa(batchID), token, nil)
+	req.SetPathValue("id", itoa(batchID))
+	rec = httptest.NewRecorder()
+	h.APIHistoryGet(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("history get status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var batchRes map[string]any
+	decodeJSON(t, rec, &batchRes)
+	changes := batchRes["changes"].([]any)
+	if len(changes) != 1 {
+		t.Fatalf("expected 1 change, got %d", len(changes))
+	}
+	changeID := int64(changes[0].(map[string]any)["id"].(float64))
+
+	req = bearerRequest("POST", "/api/import/history/"+itoa(batchID)+"/change/"+itoa(changeID), token, map[string]any{"selected": true, "new_date": "2024-01-02"})
+	req.SetPathValue("id", itoa(batchID))
+	req.SetPathValue("cid", itoa(changeID))
+	rec = httptest.NewRecorder()
+	h.APIHistoryUpdateChange(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("update change status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = bearerRequest("POST", "/api/import/history/"+itoa(batchID)+"/apply", token, nil)
+	req.SetPathValue("id", itoa(batchID))
+	rec = httptest.NewRecorder()
+	h.APIHistoryApply(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("apply status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var applyRes map[string]any
+	decodeJSON(t, rec, &applyRes)
+	if int(applyRes["applied"].(float64)) != 1 {
+		t.Errorf("applied = %v, want 1", applyRes["applied"])
+	}
+	if bkp, _ := applyRes["backup"].(string); bkp == "" {
+		t.Error("backup path missing")
+	} else if _, err := os.Stat(bkp); err != nil {
+		t.Errorf("PocketBase backup file missing: %v", err)
+	}
+
+	req = bearerRequest("DELETE", "/api/import/history/"+itoa(batchID), token, nil)
+	req.SetPathValue("id", itoa(batchID))
+	rec = httptest.NewRecorder()
+	h.APIHistoryDelete(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("delete batch status = %d", rec.Code)
+	}
+	batches, _ := h.DB.ListImportBatches(userID)
+	if len(batches) != 0 {
+		t.Error("batch not deleted")
+	}
+}
+
+func itoa(n int64) string {
+	return strconv.FormatInt(n, 10)
 }
 
 func TestSPIAPIAdmin(t *testing.T) {

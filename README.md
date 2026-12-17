@@ -210,7 +210,7 @@ GoReleaser builds for linux/darwin × amd64/arm64 and includes web templates in 
 
 - **Backend**: Go + embedded PocketBase (Go framework: router, collections, REST API, admin UI, cron)
 - **Database**: PocketBase SQLite (`data.db`) with WAL mode
-- **Frontend**: SPA with PocketBase JS SDK + Tailwind CSS (CDN); legacy HTMX pages remain for setup/imports/magic links
+- **Frontend**: SPA with PocketBase JS SDK + Tailwind CSS (CDN) covering setup, auth, imports, settings/admin and realtime updates
 - **Design**: Minimalist editorial style
 - **Metadata**: TMDB API v3
 - **Build**: Make + GoReleaser

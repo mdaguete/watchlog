@@ -8,36 +8,36 @@ import (
 
 // ImportBatch is one viewing-history upload pending review/application.
 type ImportBatch struct {
-	ID              int64
-	UserID          int64
-	Source          string
-	Filename        string
-	Status          string // pending | applied | discarded
-	Entries         int
-	SeriesMatched   int
-	UnmatchedSeries []string
-	CreatedAt       string
-	AppliedAt       string
+	ID              int64    `json:"id"`
+	UserID          int64    `json:"user_id"`
+	Source          string   `json:"source"`
+	Filename        string   `json:"filename"`
+	Status          string   `json:"status"` // pending | applied | discarded
+	Entries         int      `json:"entries"`
+	SeriesMatched   int      `json:"series_matched"`
+	UnmatchedSeries []string `json:"unmatched_series"`
+	CreatedAt       string   `json:"created_at"`
+	AppliedAt       string   `json:"applied_at"`
 	// Computed counts:
-	TotalChanges    int
-	SelectedChanges int
-	AppliedChanges  int
+	TotalChanges    int `json:"total_changes"`
+	SelectedChanges int `json:"selected_changes"`
+	AppliedChanges  int `json:"applied_changes"`
 }
 
 // ImportChange is a single proposed watched-date change within a batch.
 type ImportChange struct {
-	ID           int64
-	BatchID      int64
-	Type         string // episode | movie
-	TargetID     int64  // show id or movie id
-	Title        string // WatchLog display name
-	Season       int
-	Episode      int
-	NetflixTitle string
-	CurrentDate  string
-	NewDate      string
-	Selected     bool
-	Applied      bool
+	ID           int64  `json:"id"`
+	BatchID      int64  `json:"batch_id"`
+	Type         string `json:"type"`      // episode | movie
+	TargetID     int64  `json:"target_id"` // show id or movie id
+	Title        string `json:"title"`     // WatchLog display name
+	Season       int    `json:"season"`
+	Episode      int    `json:"episode"`
+	NetflixTitle string `json:"netflix_title"`
+	CurrentDate  string `json:"current_date"`
+	NewDate      string `json:"new_date"`
+	Selected     bool   `json:"selected"`
+	Applied      bool   `json:"applied"`
 }
 
 // CreateImportBatch inserts a new batch and returns its id.
@@ -262,26 +262,26 @@ func (db *DB) DeleteImportBatch(id, userID int64) error {
 
 // UnmatchedEntry is one Netflix row whose series/movie is not in the library.
 type UnmatchedEntry struct {
-	ID          int64
-	BatchID     int64
-	Kind        string // series | movie
-	NetflixName string
-	Season      int
-	NetflixEp   string
-	WatchedDate string // YYYY-MM-DD
+	ID          int64  `json:"id"`
+	BatchID     int64  `json:"batch_id"`
+	Kind        string `json:"kind"` // series | movie
+	NetflixName string `json:"netflix_name"`
+	Season      int    `json:"season"`
+	NetflixEp   string `json:"netflix_episode"`
+	WatchedDate string `json:"watched_date"` // YYYY-MM-DD
 }
 
 // UnmatchedGroup aggregates unresolved entries by Netflix name.
 type UnmatchedGroup struct {
-	Name         string
-	Kind         string
-	Count        int
-	MinSeason    int
-	MaxSeason    int
-	SeasonsLabel string
-	FirstDate    string
-	LastDate     string
-	Sample       string // a few example Netflix episode titles
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Count        int    `json:"count"`
+	MinSeason    int    `json:"min_season"`
+	MaxSeason    int    `json:"max_season"`
+	SeasonsLabel string `json:"seasons_label"`
+	FirstDate    string `json:"first_date"`
+	LastDate     string `json:"last_date"`
+	Sample       string `json:"sample"` // a few example Netflix episode titles
 }
 
 // AddImportUnmatched bulk-inserts unmatched Netflix entries for a batch.

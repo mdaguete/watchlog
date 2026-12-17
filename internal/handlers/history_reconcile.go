@@ -14,11 +14,11 @@ import (
 
 // tmdbCandidate is a search result shown to the user for reconciliation.
 type tmdbCandidate struct {
-	TMDBID    int
-	Title     string
-	Year      string
-	Overview  string
-	PosterURL string
+	TMDBID    int    `json:"tmdb_id"`
+	Title     string `json:"title"`
+	Year      string `json:"year"`
+	Overview  string `json:"overview"`
+	PosterURL string `json:"poster_url"`
 }
 
 // HandleHistoryTMDBSearch searches TMDB for an unmatched series/movie name and

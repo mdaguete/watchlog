@@ -29,6 +29,226 @@ func (h *Handler) APIStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// APISetup handles the SPA first-run setup wizard (step 1: admin account,
+// step 2: server/auth configuration).
+func (h *Handler) APISetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Step                string `json:"step"`
+		Username            string `json:"username"`
+		Email               string `json:"email"`
+		Password            string `json:"password"`
+		PasswordConfirm     string `json:"password_confirm"`
+		TMDBKey             string `json:"tmdb_key"`
+		SMTPURL             string `json:"smtp_url"`
+		WatchLogURL         string `json:"watchlog_url"`
+		RegistrationEnabled *bool  `json:"registration_enabled"`
+		PasswordEnabled     *bool  `json:"password_enabled"`
+		MagicLinkEnabled    *bool  `json:"magic_link_enabled"`
+		DefaultLogin        string `json:"default_login"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	switch req.Step {
+	case "1":
+		if h.DB.HasUsers() {
+			writeError(w, http.StatusBadRequest, "setup already started")
+			return
+		}
+		username := strings.TrimSpace(req.Username)
+		email := strings.TrimSpace(req.Email)
+		if username == "" || email == "" || len(req.Password) < 8 || req.Password != req.PasswordConfirm {
+			writeError(w, http.StatusBadRequest, "invalid setup data")
+			return
+		}
+		hash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hash failed")
+			return
+		}
+		userID, err := h.DB.CreateUser(username, hash)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "could not create user")
+			return
+		}
+		h.DB.UpdateUserEmail(userID, email)
+		token := h.Sessions.Create(userID)
+		log.Printf("ACTION: setup admin user=%q id=%d email=%q", username, userID, email)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token": token,
+			"user":  map[string]any{"id": userID, "username": username, "email": email},
+		})
+	case "2":
+		userID := h.requireAuth(w, r)
+		if userID == 0 {
+			return
+		}
+		if userID != 1 {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if key := strings.TrimSpace(req.TMDBKey); key != "" {
+			h.DB.SetSetting("tmdb_api_key", key)
+			h.TMDB = tmdb.NewClient(key)
+		}
+		if v := strings.TrimSpace(req.SMTPURL); v != "" {
+			if _, err := mail.ParseURL(v); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid smtp_url")
+				return
+			}
+			h.DB.SetSetting("smtp_url", v)
+		}
+		if v := strings.TrimSpace(req.WatchLogURL); v != "" {
+			h.DB.SetSetting("watchlog_url", strings.TrimRight(v, "/"))
+		}
+		h.syncMailSettings()
+		setBool := func(key string, val *bool) {
+			if val == nil {
+				return
+			}
+			if *val {
+				h.DB.SetSetting(key, "enabled")
+			} else {
+				h.DB.SetSetting(key, "disabled")
+			}
+		}
+		setBool("auth_registration", req.RegistrationEnabled)
+		setBool("auth_password", req.PasswordEnabled)
+		setBool("auth_magic_link", req.MagicLinkEnabled)
+		if req.DefaultLogin == "password" || req.DefaultLogin == "magic" {
+			h.DB.SetSetting("auth_default_login", req.DefaultLogin)
+		}
+		h.DB.SetSetting("setup_complete", "true")
+		log.Printf("ACTION: setup server configuration saved")
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	default:
+		writeError(w, http.StatusBadRequest, "invalid step")
+	}
+}
+
+func (h *Handler) mailAvailable() bool {
+	return h.getSMTPConfig().Configured() || mail.Configured(h.DB.App())
+}
+
+func (h *Handler) APIMagicLogin(w http.ResponseWriter, r *http.Request) {
+	if h.DB.GetSetting("auth_magic_link") == "disabled" {
+		writeError(w, http.StatusForbidden, "magic link login disabled")
+		return
+	}
+	if !h.mailAvailable() {
+		writeError(w, http.StatusServiceUnavailable, "smtp disabled")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	user, err := h.DB.GetUserByUsername(username)
+	if err != nil || user.Email == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	token := auth.GenerateToken()
+	expiresAt := time.Now().Add(time.Hour)
+	if err := h.DB.CreateMagicLink(token, user.ID, "login", expiresAt); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not create link")
+		return
+	}
+	baseURL := h.getWatchLogURL()
+	magicURL := baseURL + "/#/magic-login?token=" + token
+	lang := h.getLang(r, 0)
+	body := fmt.Sprintf(`<p>%s</p><p><a href="%s">%s</a></p>`,
+		html.EscapeString(i18n.T(lang, "magic.title")),
+		html.EscapeString(magicURL),
+		html.EscapeString(magicURL))
+	if err := h.sendMail(user.Email, i18n.T(lang, "email.magic_subject"), body); err != nil {
+		log.Printf("failed to send magic link email to %s: %v", user.Email, err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) APIMagicAuth(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	userID, purpose, ok := h.DB.GetMagicLink(token)
+	if !ok || purpose != "login" {
+		writeError(w, http.StatusBadRequest, "invalid token")
+		return
+	}
+	h.DB.DeleteMagicLink(token)
+	sessionToken := h.Sessions.Create(userID)
+	user, _ := h.DB.GetUserByID(userID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": sessionToken,
+		"user":  map[string]any{"id": userID, "username": user.Username, "email": user.Email},
+	})
+}
+
+func (h *Handler) APIInviteGet(w http.ResponseWriter, r *http.Request) {
+	email, ok := h.DB.GetInvitation(r.URL.Query().Get("token"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid invitation")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"email": email})
+}
+
+func (h *Handler) APIInviteAccept(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token    string `json:"token"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	email, ok := h.DB.GetInvitation(req.Token)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid invitation")
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		writeError(w, http.StatusBadRequest, "username required")
+		return
+	}
+	passwordHash := ""
+	if req.Password != "" {
+		if len(req.Password) < 8 {
+			writeError(w, http.StatusBadRequest, "password too short")
+			return
+		}
+		hash, err := auth.HashPassword(req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "hash failed")
+			return
+		}
+		passwordHash = hash
+	}
+	newID, err := h.DB.CreateUser(username, passwordHash)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "username taken")
+		return
+	}
+	h.DB.UpdateUserEmail(newID, email)
+	h.DB.AcceptInvitation(req.Token)
+	sessionToken := h.Sessions.Create(newID)
+	log.Printf("ACTION: invitation accepted user=%q id=%d", username, newID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token": sessionToken,
+		"user":  map[string]any{"id": newID, "username": username, "email": email},
+	})
+}
+
 func (h *Handler) meData(userID int64) map[string]any {
 	user, _ := h.DB.GetUserByID(userID)
 	keys, _ := h.DB.GetUserAPIKeys(userID)

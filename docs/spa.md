@@ -20,6 +20,11 @@ for backwards compatibility and existing tests, but the primary frontend is the 
 
 ## Routes (hash router)
 
+- `#/setup` (rendered automatically while `setup_complete=false`) — SPA first-run setup wizard
+- `#/forgot-password` — native PocketBase password reset (`pb.collection('users').requestPasswordReset`)
+- `#/reset-password?token=...` — native PocketBase confirm reset (`confirmPasswordReset`)
+- `#/magic-login` — magic-link request/consume (custom magic_links collection + PB mailer)
+- `#/invite?token=...` — invitation acceptance
 - `#/` — dashboard: continue watching, new seasons, quick stats
 - `#/shows` — library with filters (all/favorites/archived) and sorting (recent/name)
 - `#/shows/:id` — show detail, seasons/episodes, mark/unmark episodes/seasons, favorite/archive,
@@ -33,9 +38,13 @@ for backwards compatibility and existing tests, but the primary frontend is the 
 - `#/search` — unified local + TMDB search, add shows/movies
 - `#/settings` — language/theme/region/email, API keys (MCP), links to imports/magic login/PB admin
 - `#/admin` — admin settings, users (block/delete), invitations (create/revoke)
+- `#/import` — TVTime ZIP import (`POST /api/import`)
+- `#/import/history` — Netflix history upload + batch list
+- `#/import/history/:id` — batch review: toggle/date changes, apply/delete, TMDB reconciliation
 
-First-run setup still uses the existing `/setup` wizard; `/` redirects there until
-`setup_complete=true`.
+The legacy HTMX page routes are no longer mounted in `cmd/server/main.go`; the SPA
+handles setup, auth, imports, settings and admin. Legacy handler methods/templates remain in
+the repo for backwards-compatible tests and old JSON/HX endpoints.
 
 ## Native PocketBase usage
 
@@ -45,6 +54,13 @@ First-run setup still uses the existing `/setup` wizard; `/` redirects there unt
 - Register: `pb.collection('users').create({username, email, password, passwordConfirm})`
   - `users` auth collection has `createRule = ""`; a Go hook enforces `auth_registration` and assigns
     sequential numeric IDs/default fields.
+- Password reset: **native PocketBase** `requestPasswordReset(email)` + `confirmPasswordReset(token, password, passwordConfirm)`;
+  the collection's `ResetPasswordTemplate` points to `{APP_URL}/#/reset-password?token={TOKEN}`
+  (`internal/pbmigrations/native_auth.go`) and email is sent by the PocketBase mailer.
+- Magic login: custom `magic_links` collection, JSON endpoints `/api/magic-login` + `/api/auth/magic`,
+  email sent through the PocketBase mailer.
+- Invitations: custom `invitations` collection, JSON endpoints `/api/invite` (GET/POST).
+- Setup: SPA wizard posts `/api/setup` step 1 (admin account) and step 2 (server/auth config).
 - Token: stored by the SDK in `localStorage`; every SDK request sends `Authorization: <token>`.
 - Custom JSON API calls in `app.js` send `Authorization: Bearer <token>`; `auth.GetSessionToken`
   accepts both the bearer header and the legacy `watchlog_session` cookie.
@@ -87,7 +103,7 @@ Registered when the embedded PocketBase app bootstraps:
 Because hooks only run for PocketBase record API writes, legacy raw-SQL handlers keep working
 unchanged.
 
-### SPA direct SDK writes
+### SPA direct SDK writes and reads
 
 The SPA uses the SDK directly for:
 
@@ -96,7 +112,11 @@ The SPA uses the SDK directly for:
 - marking/unmarking episodes (`episodes` create/delete) and seasons (bulk create/delete);
 - favorite/archive/follow (`user_shows` create/update);
 - watchlist/watched movie state and watched dates (`user_movies` create/update);
-- login/register/logout.
+- dashboard aggregates via **view collection `dashboard_stats`**;
+- timeline and calendar via **view collection `timeline_items`**;
+- monthly stats via `watch_stats` collection;
+- login/register/logout/password reset;
+- realtime subscriptions to `episodes`, `user_movies`, `user_shows` to refresh the current view.
 
 ## JSON API used by the SPA
 
@@ -121,15 +141,29 @@ Custom endpoints in `internal/handlers/spa_api.go` (all require auth via PB bear
 | GET/POST | `/api/keys` | list/create API keys (existing) |
 | DELETE | `/api/keys/{id}` | delete API key (existing) |
 | POST | `/api/tmdb/add-show`, `/api/tmdb/add-movie`, `/api/shows/{id}/fetch-tmdb`, `/api/shows/{id}/fill-aired` | existing TMDB actions |
+| POST | `/api/setup` | SPA setup wizard (step 1 admin, step 2 config) |
+| POST | `/api/magic-login`, GET `/api/auth/magic` | magic login request/consume |
+| GET/POST | `/api/invite` | invitation info/accept |
+| POST | `/api/import` | TVTime ZIP import |
+| GET/POST | `/api/import/history` | Netflix history batch list/analyze |
+| GET/DELETE | `/api/import/history/{id}` | batch detail/delete |
+| POST | `/api/import/history/{id}/change/{cid}` | toggle/date a change |
+| POST | `/api/import/history/{id}/apply` | apply batch (native PB backup first) |
+| GET/POST | `/api/import/history/{id}/tmdb`, `/resolve` | TMDB search/reconcile unmatched |
 
 ## Tests
 
 - `internal/pbapp/pbapp_test.go` — native collection rules, PB REST auth/registration/blocked hooks,
-  episode/movie record hooks updating counters/archive/stats.
+  episode/movie record hooks updating counters/archive/stats, view collections, native password reset,
+  startup mail config migration.
+- `internal/pbmigrations/migrations_test.go` — migrations create collections/views/rules/template.
+- `internal/mail/pocketbase_test.go` — SMTP sync + PocketBase mailer send via `OnMailerSend`.
 - `internal/handlers/spa_api_test.go` — JSON SPA endpoints, bearer-token auth, profile update,
-  dashboard/timeline/calendar/upcoming/search, admin settings/users/invites.
+  dashboard/timeline/calendar/upcoming/search, setup, magic link, invite, imports (TVTime ZIP + Netflix
+  history + native backup), admin settings/users/invites.
+- `internal/cache/cache_test.go` — image cache.
 - `internal/db` tests — PocketBase collections/migrations, legacy `watchlog.db` import, repository
-  queries.
+  queries, native backups.
 - `bun build web/spa/app.js --external '/spa/pocketbase.es.js'` — SPA JS syntax/bundle check.
 
 ## Notes / legacy

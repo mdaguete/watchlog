@@ -22,6 +22,8 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 | `api_keys` | Hashed MCP API keys (`wl_` prefix, SHA-256) |
 | `invitations` | User invitations |
 | `import_batches` / `import_changes` / `import_unmatched` | Viewing-history import staging |
+| `dashboard_stats` (view) | Per-user dashboard aggregates (owner-only rule) |
+| `timeline_items` (view) | Per-user watch timeline/calendar rows (owner-only rule) |
 
 - Relations use PocketBase relation fields named `user_id`, `show_id`, `movie_id`, `batch_id` (with cascade delete).
 - Record IDs are **numeric strings** (custom PocketBase ID field pattern `^[0-9]+$`) so the existing int64 handler/model IDs and legacy data IDs remain compatible. New records get `MAX(id)+1`.
@@ -29,7 +31,9 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 - **API rules** (`internal/pbmigrations/rules.go`): `shows`/`movies`/metadata caches are readable by any authenticated user; `user_shows`/`episodes`/`user_movies` are owner-only (`user_id = @request.auth.id`) for full CRUD; `watch_stats`/`show_progress`/`api_keys` are owner-readable; `settings`/`magic_links`/`invitations`/`import_*` stay superuser-only. `users` allows public create (hook-gated by `auth_registration`), reads/updates/deletes are superuser-only.
 - **Record hooks** (`internal/pbapp/hooks.go`): block/registration/password-login guards for `users`, and episode/movie counters, auto-archive and `watch_stats` sync for PocketBase record writes (SPA/admin/REST). Legacy raw-SQL handlers bypass hooks intentionally and keep their own logic.
 - PB-generated record IDs use `[1-9][0-9]{14}` (15-digit numeric) so they are safe as int64 and JS numbers; legacy/sequential IDs remain compatible.
-- The PocketBase admin dashboard is served at `/_/`.
+- **Native view collections** (`internal/pbmigrations/views.go`): `dashboard_stats` and `timeline_items` expose aggregates/timeline directly to the SPA via the PB SDK; the old JSON endpoints remain as fallbacks/tests.
+- **Password reset template** (`internal/pbmigrations/native_auth.go`): PocketBase reset email links to `{APP_URL}/#/reset-password?token={TOKEN}` in the SPA.
+- The PocketBase admin dashboard is served at `/_/`. MCP (`/mcp`) is registered as a native PocketBase router route; the remaining JSON API/SPA routes are mounted on the PocketBase router catch-all.
 
 ## Migrations
 
@@ -54,8 +58,8 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 
 ## Backup
 
-- `db.Backup(label)` checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies `data.db` to `backups/` next to it.
-- PocketBase also supports native backups via its API/dashboard.
+- `db.Backup(label)` uses **PocketBase's native `app.CreateBackup(name)`**, producing a zip archive in `<datadir>/backups/` (data + auxiliary + storage) with a timestamped `watchlog-<label>-<ts>.zip` name.
+- Backups are also available from the PocketBase admin dashboard/API.
 
 ## Email
 

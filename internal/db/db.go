@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -2275,34 +2273,26 @@ func (db *DB) Vacuum() {
 	db.conn.Exec("VACUUM")
 }
 
-// Backup creates a timestamped copy of the PocketBase data database with a
-// descriptive label. Returns the backup path or an error.
+// Backup creates a timestamped PocketBase backup (native app.CreateBackup)
+// with a descriptive label. Returns the backup path or an error.
 func (db *DB) Backup(label string) (string, error) {
-	if db.path == "" {
-		return "", fmt.Errorf("database path not set")
+	if db.app == nil {
+		return "", fmt.Errorf("PocketBase app not initialized")
 	}
-	// Flush WAL before copying so the backup file is complete.
-	db.conn.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	backupDir := filepath.Join(filepath.Dir(db.path), "backups")
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return "", fmt.Errorf("create backup dir: %w", err)
-	}
-	baseName := filepath.Base(db.path)
 	timestamp := time.Now().Format("20060102-150405")
-	backupName := fmt.Sprintf("%s.%s.%s.bak", baseName, label, timestamp)
-	backupPath := filepath.Join(backupDir, backupName)
-	src, err := os.Open(db.path)
-	if err != nil {
+	safeLabel := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, label)
+	if safeLabel == "" {
+		safeLabel = "backup"
+	}
+	name := fmt.Sprintf("watchlog-%s-%s.zip", safeLabel, timestamp)
+	if err := db.app.CreateBackup(name); err != nil {
 		return "", err
 	}
-	defer src.Close()
-	dst, err := os.Create(backupPath)
-	if err != nil {
-		return "", err
-	}
-	defer dst.Close()
-	if _, err := io.Copy(dst, src); err != nil {
-		return "", err
-	}
+	backupPath := filepath.Join(db.app.DataDir(), "backups", name)
 	return backupPath, nil
 }

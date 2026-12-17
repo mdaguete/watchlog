@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -227,6 +229,118 @@ func TestStartupMigratesMailSettingsToPocketBase(t *testing.T) {
 	}
 	if s.Meta.SenderAddress != "watchlog@example.com" || s.Meta.AppURL != "https://watch.example.com" {
 		t.Errorf("startup did not migrate meta settings: %+v", s.Meta)
+	}
+}
+
+func TestNativeViewCollections(t *testing.T) {
+	app, _ := openTestApp(t)
+	user := createUserRecord(t, app, "viewer", "secret123")
+
+	showsCol, _ := app.FindCollectionByNameOrId("shows")
+	show := core.NewRecord(showsCol)
+	show.Id = "1"
+	show.Set("external_id", 77)
+	show.Set("name", "View Show")
+	if err := app.Save(show); err != nil {
+		t.Fatal(err)
+	}
+	usCol, _ := app.FindCollectionByNameOrId("user_shows")
+	us := core.NewRecord(usCol)
+	us.Set("user_id", user.Id)
+	us.Set("show_id", show.Id)
+	us.Set("is_followed", true)
+	if err := app.Save(us); err != nil {
+		t.Fatal(err)
+	}
+	epCol, _ := app.FindCollectionByNameOrId("episodes")
+	ep := core.NewRecord(epCol)
+	ep.Set("user_id", user.Id)
+	ep.Set("show_id", show.Id)
+	ep.Set("external_id", 77)
+	ep.Set("season_number", 2)
+	ep.Set("episode_number", 3)
+	ep.Set("watched", true)
+	ep.Set("watched_at", "2024-06-05 20:00:00")
+	ep.Set("runtime", 42)
+	if err := app.Save(ep); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := app.FindFirstRecordByFilter("dashboard_stats", "user_id = {:u}", dbx.Params{"u": user.Id})
+	if err != nil {
+		t.Fatalf("dashboard_stats view query: %v", err)
+	}
+	if stats.GetInt("total_shows") != 1 || stats.GetInt("followed_shows") != 1 || stats.GetInt("total_episodes") != 1 || stats.GetInt("total_runtime") != 42 {
+		t.Errorf("unexpected dashboard_stats: %+v", stats.FieldsData())
+	}
+	tl, err := app.FindRecordsByFilter("timeline_items", "user_id = {:u}", "-date", 10, 0, dbx.Params{"u": user.Id})
+	if err != nil {
+		t.Fatalf("timeline_items view query: %v", err)
+	}
+	if len(tl) != 1 || tl[0].GetString("type") != "episode" || tl[0].GetString("date") != "2024-06-05" {
+		t.Errorf("unexpected timeline_items: %d records", len(tl))
+	}
+	if col, _ := app.FindCollectionByNameOrId("timeline_items"); col == nil || col.ListRule == nil || *col.ListRule != "user_id = @request.auth.id" {
+		t.Error("timeline_items should have owner-only list rule")
+	}
+}
+
+func TestNativePasswordResetFlow(t *testing.T) {
+	app, _ := openTestApp(t)
+	createUserRecord(t, app, "resetme", "oldpassword")
+
+	col, _ := app.FindCollectionByNameOrId("users")
+	if col.ResetPasswordTemplate.Body == "" || !strings.Contains(col.ResetPasswordTemplate.Body, "/#/reset-password?token=") {
+		t.Errorf("reset template does not point to SPA: %q", col.ResetPasswordTemplate.Body)
+	}
+
+	tokenCh := make(chan string, 1)
+	app.OnMailerRecordPasswordResetSend().BindFunc(func(e *core.MailerRecordEvent) error {
+		if e.Meta != nil {
+			if tok, _ := e.Meta["token"].(string); tok != "" {
+				tokenCh <- tok
+			}
+		}
+		return nil // intercept email sending
+	})
+
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux, err := router.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	post := func(path string, body any) int {
+		b, _ := json.Marshal(body)
+		res, err := http.Post(srv.URL+path, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := post("/api/collections/users/request-password-reset", map[string]any{"email": "resetme@example.com"}); code != 204 {
+		t.Fatalf("request-password-reset status = %d, want 204", code)
+	}
+	var resetToken string
+	select {
+	case resetToken = <-tokenCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("password reset email hook did not provide a token")
+	}
+	if code := post("/api/collections/users/confirm-password-reset", map[string]any{
+		"token": resetToken, "password": "newpassword123", "passwordConfirm": "newpassword123",
+	}); code != 204 {
+		t.Fatalf("confirm-password-reset status = %d, want 204", code)
+	}
+	if code := post("/api/collections/users/auth-with-password", map[string]any{
+		"identity": "resetme", "password": "newpassword123",
+	}); code != 200 {
+		t.Fatalf("auth with new password status = %d, want 200", code)
 	}
 }
 

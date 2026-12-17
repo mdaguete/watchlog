@@ -4,6 +4,27 @@ const pb = new PocketBase(window.location.origin);
 pb.autoCancellation(false);
 
 const app = document.getElementById('app');
+let rtSubs = [];
+let rtTimer = null;
+async function startRealtime() {
+    if (rtSubs.length || !state.me) return;
+    for (const col of ['episodes', 'user_movies', 'user_shows']) {
+        try {
+            await pb.collection(col).subscribe('*', () => {
+                if (['/settings', '/search', '/admin'].includes(state.route.path)) return;
+                clearTimeout(rtTimer);
+                rtTimer = setTimeout(() => renderRoute(), 600);
+            });
+            rtSubs.push(col);
+        } catch { /* realtime optional */ }
+    }
+}
+function stopRealtime() {
+    for (const col of rtSubs) {
+        try { pb.collection(col).unsubscribe('*'); } catch { /* ignore */ }
+    }
+    rtSubs = [];
+}
 const state = {
     status: null,
     me: null,
@@ -225,8 +246,8 @@ function renderAuth(mode = 'login', error = '') {
                 <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white transition-colors">${esc(t('login'))}</button>
             </form>
             <div class="mt-4 flex justify-between text-[10px] uppercase tracking-widest text-wl-gray">
-                <a href="/forgot-password" class="hover:text-black">${esc(t('forgot_password'))}</a>
-                <a href="/magic-login" class="hover:text-black">${esc(t('magic_login'))}</a>
+                <a href="#/forgot-password" class="hover:text-black">${esc(t('forgot_password'))}</a>
+                <a href="#/magic-login" class="hover:text-black">${esc(t('magic_login'))}</a>
             </div>` : `
             <form id="register-form" class="space-y-4">
                 <input id="reg-username" required placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
@@ -247,6 +268,7 @@ function renderAuth(mode = 'login', error = '') {
             state.me = await api('/api/me');
             state.lang = state.me.lang || 'es';
             applyTheme(state.me.theme);
+            startRealtime();
             toast(t('login'));
             renderRoute();
         } catch (err) {
@@ -264,6 +286,7 @@ function renderAuth(mode = 'login', error = '') {
             state.me = await api('/api/me');
             state.lang = state.me.lang || 'es';
             applyTheme(state.me.theme);
+            startRealtime();
             toast(t('register'));
             renderRoute();
         } catch (err) {
@@ -327,10 +350,219 @@ function errorHtml(err) {
 
 // ---------------- Router ----------------
 
+function renderSetup(step = 1, error = '') {
+    if (step === 1) {
+        app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4">
+            <div class="w-full max-w-sm">
+                <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-6">WatchLog · Setup</h1>
+                ${error ? `<div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(error)}</div>` : ''}
+                <form id="setup1-form" class="space-y-3">
+                    <input id="s1-user" required placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                    <input id="s1-email" type="email" required placeholder="${esc(t('email'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                    <input id="s1-pass" type="password" required minlength="8" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                    <input id="s1-pass2" type="password" required minlength="8" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                    <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('next'))}</button>
+                </form>
+            </div></div>`;
+        document.getElementById('setup1-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+                const res = await api('/api/setup', { method: 'POST', body: {
+                    step: '1',
+                    username: document.getElementById('s1-user').value.trim(),
+                    email: document.getElementById('s1-email').value.trim(),
+                    password: document.getElementById('s1-pass').value,
+                    password_confirm: document.getElementById('s1-pass2').value,
+                }});
+                pb.authStore.save(res.token, res.user);
+                renderSetup(2);
+            } catch (err) { renderSetup(1, err.message); }
+        });
+        return;
+    }
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4">
+        <div class="w-full max-w-md">
+            <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-6">WatchLog · Setup</h1>
+            ${error ? `<div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(error)}</div>` : ''}
+            <form id="setup2-form" class="space-y-3">
+                <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('tmdb_key'))}<input id="s2-tmdb" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm"></label>
+                <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('smtp_url'))}<input id="s2-smtp" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm"></label>
+                <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('watchlog_url'))}<input id="s2-url" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm"></label>
+                <div class="flex flex-wrap gap-4 text-xs">
+                    <label><input id="s2-reg" type="checkbox" checked> ${esc(t('registration'))}</label>
+                    <label><input id="s2-pass" type="checkbox" checked> ${esc(t('password_login'))}</label>
+                    <label><input id="s2-magic" type="checkbox" checked> ${esc(t('magic_link'))}</label>
+                </div>
+                <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('save'))}</button>
+            </form>
+        </div></div>`;
+    document.getElementById('setup2-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            await api('/api/setup', { method: 'POST', body: {
+                step: '2',
+                tmdb_key: document.getElementById('s2-tmdb').value.trim(),
+                smtp_url: document.getElementById('s2-smtp').value.trim(),
+                watchlog_url: document.getElementById('s2-url').value.trim(),
+                registration_enabled: document.getElementById('s2-reg').checked,
+                password_enabled: document.getElementById('s2-pass').checked,
+                magic_link_enabled: document.getElementById('s2-magic').checked,
+            }});
+            state.status = await api('/api/status');
+            state.me = await api('/api/me');
+            state.lang = state.me.lang || 'es';
+            applyTheme(state.me.theme);
+            startRealtime();
+            go('#/');
+            renderRoute();
+        } catch (err) { renderSetup(2, err.message); }
+    });
+}
+
+async function renderForgotPassword() {
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm">
+        <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-6">${esc(t('forgot_password'))}</h1>
+        <div id="fp-msg" class="mb-4 text-xs"></div>
+        <form id="fp-form" class="space-y-3">
+            <input id="fp-email" type="email" required placeholder="${esc(t('email'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('forgot_password'))}</button>
+        </form>
+        <p class="mt-4 text-center"><a href="#/" class="text-[10px] uppercase tracking-widest text-wl-gray">← ${esc(t('login'))}</a></p>
+    </div></div>`;
+    document.getElementById('fp-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = document.getElementById('fp-email').value.trim();
+        try {
+            await pb.collection('users').requestPasswordReset(email);
+            document.getElementById('fp-msg').innerHTML = `<div class="border border-wl-border p-3">${esc(t('saved'))}</div>`;
+        } catch (err) {
+            document.getElementById('fp-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(pbError(err))}</div>`;
+        }
+    });
+}
+
+async function renderResetPassword() {
+    const token = state.route.query.token || '';
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm">
+        <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-6">${esc(t('settings'))}</h1>
+        <div id="rp-msg" class="mb-4 text-xs"></div>
+        <form id="rp-form" class="space-y-3">
+            <input id="rp-pass" type="password" required minlength="8" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <input id="rp-pass2" type="password" required minlength="8" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('save'))}</button>
+        </form>
+    </div></div>`;
+    document.getElementById('rp-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const password = document.getElementById('rp-pass').value;
+        const confirm = document.getElementById('rp-pass2').value;
+        if (password !== confirm) {
+            document.getElementById('rp-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(t('error'))}</div>`;
+            return;
+        }
+        try {
+            await pb.collection('users').confirmPasswordReset(token, password, confirm);
+            document.getElementById('rp-msg').innerHTML = `<div class="border border-wl-border p-3">${esc(t('saved'))}</div>`;
+            setTimeout(() => go('#/'), 1200);
+        } catch (err) {
+            document.getElementById('rp-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(pbError(err))}</div>`;
+        }
+    });
+}
+
+async function renderMagicLogin() {
+    const token = state.route.query.token || '';
+    if (token) {
+        app.innerHTML = `<div class="min-h-screen flex items-center justify-center p-8">${loadingHtml()}</div>`;
+        try {
+            const res = await api('/api/auth/magic?token=' + encodeURIComponent(token));
+            pb.authStore.save(res.token, res.user);
+            state.me = await api('/api/me');
+            state.lang = state.me.lang || 'es';
+            applyTheme(state.me.theme);
+            startRealtime();
+            go('#/');
+            renderRoute();
+        } catch (err) {
+            app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm text-center">
+                <div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(err.message)}</div>
+                <a href="#/magic-login" class="text-xs uppercase tracking-widest">${esc(t('magic_login'))}</a>
+            </div></div>`;
+        }
+        return;
+    }
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm">
+        <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-6">${esc(t('magic_login'))}</h1>
+        <div id="ml-msg" class="mb-4 text-xs"></div>
+        <form id="ml-form" class="space-y-3">
+            <input id="ml-user" required placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('magic_login'))}</button>
+        </form>
+        <p class="mt-4 text-center"><a href="#/" class="text-[10px] uppercase tracking-widest text-wl-gray">← ${esc(t('login'))}</a></p>
+    </div></div>`;
+    document.getElementById('ml-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            await api('/api/magic-login', { method: 'POST', body: { username: document.getElementById('ml-user').value.trim() } });
+            document.getElementById('ml-msg').innerHTML = `<div class="border border-wl-border p-3">${esc(t('saved'))}</div>`;
+        } catch (err) {
+            document.getElementById('ml-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(err.message)}</div>`;
+        }
+    });
+}
+
+async function renderInvite() {
+    const token = state.route.query.token || '';
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center p-8">${loadingHtml()}</div>`;
+    let email = '';
+    try {
+        const info = await api('/api/invite?token=' + encodeURIComponent(token));
+        email = info.email || '';
+    } catch (err) {
+        app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm text-center"><div class="border border-red-400 text-red-600 text-xs p-3">${esc(err.message)}</div></div></div>`;
+        return;
+    }
+    app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm">
+        <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-2">WatchLog</h1>
+        <p class="text-xs text-center text-wl-gray mb-6">${esc(email)}</p>
+        <div id="inv-msg" class="mb-4 text-xs"></div>
+        <form id="inv-form" class="space-y-3">
+            <input id="inv-user" required placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <input id="inv-pass" type="password" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+            <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('register'))}</button>
+        </form>
+    </div></div>`;
+    document.getElementById('inv-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+            const res = await api('/api/invite', { method: 'POST', body: {
+                token, username: document.getElementById('inv-user').value.trim(), password: document.getElementById('inv-pass').value,
+            }});
+            pb.authStore.save(res.token, res.user);
+            state.me = await api('/api/me');
+            state.lang = state.me.lang || 'es';
+            applyTheme(state.me.theme);
+            startRealtime();
+            go('#/');
+            renderRoute();
+        } catch (err) {
+            document.getElementById('inv-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(err.message)}</div>`;
+        }
+    });
+}
+
 async function renderRoute() {
     if (!state.status || !state.status.setup_complete) {
-        app.innerHTML = `<div class="min-h-screen flex items-center justify-center p-8"><div class="text-center"><p class="text-xs uppercase tracking-widest text-wl-gray mb-4">${esc(t('setup_required'))}</p><a href="/setup" class="px-4 py-2 text-xs uppercase tracking-widest border border-black">${esc(t('go_setup'))}</a></div></div>`;
+        renderSetup(1);
         return;
+    }
+    const p = state.route.path;
+    const publicPaths = ['/forgot-password', '/reset-password', '/magic-login', '/invite'];
+    if (publicPaths.includes(p)) {
+        if (p === '/forgot-password') return await renderForgotPassword();
+        if (p === '/reset-password') return await renderResetPassword();
+        if (p === '/magic-login') return await renderMagicLogin();
+        if (p === '/invite') return await renderInvite();
     }
     if (!pb.authStore.isValid || !state.me) {
         if (pb.authStore.isValid) {
@@ -349,7 +581,6 @@ async function renderRoute() {
         }
     }
     app.innerHTML = shellHtml(loadingHtml());
-    const p = state.route.path;
     try {
         if (p === '/' || p === '') return await renderDashboard();
         if (p === '/shows') return await renderShows();
@@ -363,6 +594,9 @@ async function renderRoute() {
         if (p === '/search') return await renderSearch();
         if (p === '/settings') return await renderSettings();
         if (p === '/admin') return await renderAdmin();
+        if (p === '/import') return await renderImportTVTime();
+        if (p === '/import/history') return await renderImportHistory();
+        if (p.startsWith('/import/history/')) return await renderHistoryBatch(p.split('/')[3]);
         return await renderDashboard();
     } catch (err) {
         if (!state.me && pb.authStore.token === '') {
@@ -399,9 +633,18 @@ function cwItemHtml(item) {
     </div>`;
 }
 
+async function getDashboardStats() {
+    const uid = String(state.me.id);
+    try {
+        return await pb.collection('dashboard_stats').getFirstListItem(`user_id = "${uid}"`);
+    } catch {
+        return await api('/api/stats');
+    }
+}
+
 async function renderDashboard(page = 1) {
     state.dashPage = page;
-    const [data, stats] = await Promise.all([api(`/api/continue-watching/json?page=${page}`), api('/api/stats')]);
+    const [data, stats] = await Promise.all([api(`/api/continue-watching/json?page=${page}`), getDashboardStats()]);
     const ns = data.new_seasons || [];
     const items = data.items || [];
     let html = '';
@@ -633,8 +876,16 @@ async function renderMovieDetail(movieId) {
 
 async function renderTimeline() {
     const before = state.route.query.before || '';
-    const data = await api('/api/timeline/json?limit=200' + (before ? `&before=${encodeURIComponent(before)}` : ''));
-    const items = data.items || [];
+    const uid = String(state.me.id);
+    let items = [];
+    try {
+        const filter = `user_id = "${uid}"` + (before ? ` && date < "${before}"` : '');
+        const all = await pb.collection('timeline_items').getFullList({ filter, sort: '-date,-id' });
+        items = all.slice(0, 200);
+    } catch {
+        const data = await api('/api/timeline/json?limit=200' + (before ? `&before=${encodeURIComponent(before)}` : ''));
+        items = data.items || [];
+    }
     const groups = [];
     for (const it of items) {
         let g = groups[groups.length - 1];
@@ -658,7 +909,14 @@ async function renderTimeline() {
 }
 
 async function renderStats() {
-    const [stats, history] = await Promise.all([api('/api/stats'), api('/api/stats/history')]);
+    const uid = String(state.me.id);
+    const stats = await getDashboardStats();
+    let history = [];
+    try {
+        history = await pb.collection('watch_stats').getFullList({ filter: `user_id = "${uid}"`, sort: 'period' });
+    } catch {
+        history = await api('/api/stats/history');
+    }
     const max = Math.max(1, ...history.map(h => h.count || 0));
     const rows = history.map(h => {
         const month = String(h.period || '').replace(/^month-/, '');
@@ -685,15 +943,36 @@ async function renderStats() {
 }
 
 async function renderCalendar() {
-    const month = state.route.query.month || '';
-    const data = await api('/api/calendar/json' + (month ? `?month=${encodeURIComponent(month)}` : ''));
-    const byDay = {};
-    for (const it of data.items || []) {
-        (byDay[it.date] = byDay[it.date] || []).push(it);
+    let month = state.route.query.month || '';
+    if (!month) {
+        const now = new Date();
+        month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     }
-    const [y, m] = data.month.split('-').map(Number);
+    const [y, m] = month.split('-').map(Number);
     const first = new Date(y, m - 1, 1);
     const next = new Date(y, m, 1);
+    const last = new Date(next.getTime() - 86400000);
+    const start = localDate(first);
+    const end = localDate(last);
+    let items = [];
+    try {
+        items = await pb.collection('timeline_items').getFullList({
+            filter: `user_id = "${String(state.me.id)}" && date >= "${start}" && date <= "${end}"`,
+            sort: 'date,id',
+        });
+    } catch {
+        const data = await api('/api/calendar/json?month=' + encodeURIComponent(month));
+        items = data.items || [];
+    }
+    const data = {
+        month,
+        prev: `${new Date(y, m - 2, 1).getFullYear()}-${String(new Date(y, m - 2, 1).getMonth() + 1).padStart(2, '0')}`,
+        next: `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`,
+    };
+    const byDay = {};
+    for (const it of items) {
+        (byDay[it.date] = byDay[it.date] || []).push(it);
+    }
     const offset = (first.getDay() + 6) % 7;
     const days = [];
     for (let i = offset; i > 0; i--) {
@@ -714,7 +993,8 @@ async function renderCalendar() {
         return `<div class="min-h-24 border border-wl-border p-1.5 ${d.inMonth ? '' : 'opacity-40'}">
             <div class="text-[10px] text-wl-gray mb-1">${d.day}</div>
             ${items.map(it => {
-                const link = it.type === 'movie' ? `#/movies/${esc(it.id)}` : `#/shows/${esc(it.id)}`;
+                const itemId = it.show_id || it.id;
+                const link = it.type === 'movie' ? `#/movies/${esc(itemId)}` : `#/shows/${esc(itemId)}`;
                 const name = fmtName(it, state.lang) || it.show_name;
                 return `<a href="${link}" class="block text-[10px] leading-tight truncate hover:underline">${esc(name)}${it.type === 'episode' ? ` S${String(it.season_number).padStart(2, '0')}E${String(it.episode_number).padStart(2, '0')}` : ''}</a>`;
             }).join('')}
@@ -833,10 +1113,10 @@ async function renderSettings() {
         </section>
 
         <section class="flex flex-wrap gap-3 text-xs uppercase tracking-widest">
-            <a href="/magic-login" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('magic_login'))}</a>
-            <a href="/forgot-password" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('forgot_password'))}</a>
-            <a href="/import" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('import_tvtime'))}</a>
-            <a href="/import/history" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('import_history'))}</a>
+            <a href="#/magic-login" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('magic_login'))}</a>
+            <a href="#/forgot-password" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('forgot_password'))}</a>
+            <a href="#/import" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('import_tvtime'))}</a>
+            <a href="#/import/history" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('import_history'))}</a>
             <a href="/_/" target="_blank" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('pocketbase_admin'))} ↗</a>
         </section>
     `);
@@ -956,10 +1236,112 @@ async function renderAdmin() {
     });
 }
 
+// ---------------- Imports ----------------
+
+async function renderImportTVTime() {
+    setPage(`<h1 class="text-2xl font-serif mb-2">${esc(t('import_tvtime'))}</h1>
+        <p class="text-xs text-wl-gray mb-6">TVTime export ZIP</p>
+        <form id="tvtime-form" class="space-y-4 max-w-lg">
+            <input id="tvtime-file" type="file" accept=".zip" required class="block text-xs">
+            <button class="px-4 py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('import_tvtime'))}</button>
+        </form>
+        <div id="tvtime-result" class="mt-6"></div>
+        <div class="mt-8 flex gap-3 text-xs uppercase tracking-widest">
+            <a href="#/import/history" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('import_history'))}</a>
+            <button onclick="window.wl.refreshAllTMDB(this)" class="px-3 py-2 border border-wl-border hover:border-black">${esc(t('refresh_metadata'))}</button>
+        </div>`);
+    document.getElementById('tvtime-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const file = document.getElementById('tvtime-file').files[0];
+        if (!file) return;
+        const out = document.getElementById('tvtime-result');
+        out.innerHTML = loadingHtml();
+        const fd = new FormData();
+        fd.append('zipfile', file);
+        try {
+            const res = await api('/api/import', { method: 'POST', body: fd });
+            out.innerHTML = `<div class="border border-wl-border p-4"><div class="text-xs uppercase tracking-widest mb-2">${esc(res.status === 'ok' ? t('saved') : (res.error || t('error')))}</div><pre class="text-[10px] text-wl-gray whitespace-pre-wrap max-h-64 overflow-auto">${esc((res.logs || []).join('\n'))}</pre></div>`;
+        } catch (err) {
+            out.innerHTML = errorHtml(err);
+        }
+    });
+}
+
+async function renderImportHistory() {
+    const data = await api('/api/import/history');
+    const batches = (data.batches || []).map(b => `<tr class="border-b border-wl-border">
+        <td class="py-2 text-xs"><a href="#/import/history/${esc(b.id)}" class="underline">#${esc(b.id)}</a></td>
+        <td class="py-2 text-xs">${esc(b.filename || b.source)}</td>
+        <td class="py-2 text-xs text-wl-gray">${esc(b.status)}</td>
+        <td class="py-2 text-xs text-wl-gray">${b.entries} / ${b.total_changes} / ${b.selected_changes}</td>
+        <td class="py-2 text-xs text-wl-gray">${esc(fmtDate(b.created_at))}</td>
+    </tr>`).join('');
+    setPage(`<h1 class="text-2xl font-serif mb-2">${esc(t('import_history'))}</h1>
+        <p class="text-xs text-wl-gray mb-6">Netflix ViewingHistory.csv</p>
+        <form id="hist-form" class="space-y-3 max-w-lg mb-8">
+            <input id="hist-file" type="file" accept=".csv,text/csv" required class="block text-xs">
+            <button class="px-4 py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('import'))}</button>
+        </form>
+        <div id="hist-result" class="mb-6"></div>
+        <table class="w-full mb-6"><tbody>${batches}</tbody></table>
+        <a href="#/import" class="text-xs uppercase tracking-widest text-wl-gray">← ${esc(t('import_tvtime'))}</a>`);
+    document.getElementById('hist-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const file = document.getElementById('hist-file').files[0];
+        if (!file) return;
+        const fd = new FormData();
+        fd.append('csvfile', file);
+        try {
+            const res = await api('/api/import/history', { method: 'POST', body: fd });
+            go(`#/import/history/${res.batch_id}`);
+        } catch (err) {
+            document.getElementById('hist-result').innerHTML = errorHtml(err);
+        }
+    });
+}
+
+async function renderHistoryBatch(id) {
+    const data = await api(`/api/import/history/${id}`);
+    const batch = data.batch;
+    const changes = data.changes || [];
+    const unmatched = data.unmatched || [];
+    const changesHtml = changes.map(c => `<tr class="border-b border-wl-border">
+        <td class="py-2"><input type="checkbox" ${c.selected ? 'checked' : ''} onchange="window.wl.updateImportChange('${esc(batch.id)}', '${esc(c.id)}', {selected: this.checked})"></td>
+        <td class="py-2 text-xs">${esc(c.type)}</td>
+        <td class="py-2 text-xs">${esc(c.title)}${c.type === 'episode' ? ` S${String(c.season).padStart(2, '0')}E${String(c.episode).padStart(2, '0')}` : ''}</td>
+        <td class="py-2 text-xs text-wl-gray">${esc(c.current_date || '—')}</td>
+        <td class="py-2"><input type="date" value="${esc(c.new_date)}" onchange="window.wl.updateImportChange('${esc(batch.id)}', '${esc(c.id)}', {new_date: this.value})" class="border border-wl-border px-1 py-0.5 text-xs"></td>
+        <td class="py-2 text-[10px] text-wl-gray">${c.applied ? '✓' : ''}</td>
+    </tr>`).join('');
+    const unmatchedHtml = unmatched.map(g => `<div class="border border-wl-border p-3 mb-2">
+        <div class="flex justify-between gap-3 items-center">
+            <div><div class="text-sm">${esc(g.name)} <span class="text-[10px] uppercase text-wl-gray">${esc(g.kind)} · ${g.count} · ${esc(g.seasons_label || '')}</span></div>
+            <div class="text-[10px] text-wl-gray">${esc(g.sample || '')} (${esc(g.first_date)} - ${esc(g.last_date)})</div></div>
+            ${data.tmdb_enabled ? `<button onclick="window.wl.searchImportTMDB('${esc(batch.id)}', '${esc(g.name)}', '${esc(g.kind)}')" class="px-3 py-1.5 text-[10px] uppercase tracking-widest border border-wl-border hover:border-black">${esc(t('search'))}</button>` : ''}
+        </div>
+        <div id="cand-${esc(g.name).replace(/[^a-zA-Z0-9]/g, '')}" class="mt-2 space-y-1"></div>
+    </div>`).join('');
+    setPage(`<h1 class="text-2xl font-serif mb-2">${esc(t('import_history'))} #${esc(batch.id)}</h1>
+        <p class="text-xs text-wl-gray mb-6">${esc(batch.filename || '')} · ${esc(batch.status)} · ${batch.total_changes} cambios (${batch.selected_changes} sel.)</p>
+        <div class="flex gap-3 mb-6">
+            <button onclick="window.wl.applyImportBatch('${esc(batch.id)}')" class="px-4 py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('save'))}</button>
+            <button onclick="window.wl.deleteImportBatch('${esc(batch.id)}')" class="px-4 py-2 text-xs uppercase tracking-widest border border-wl-border hover:border-black">${esc(t('delete'))}</button>
+            <a href="#/import/history" class="px-4 py-2 text-xs uppercase tracking-widest border border-wl-border">←</a>
+        </div>
+        <div id="batch-msg"></div>
+        <section class="mb-8"><h2 class="text-xs uppercase tracking-widest text-wl-gray mb-3">Cambios</h2>
+            <div class="overflow-x-auto"><table class="w-full"><tbody>${changesHtml}</tbody></table></div>
+        </section>
+        ${unmatched.length ? `<section><h2 class="text-xs uppercase tracking-widest text-wl-gray mb-3">Sin encontrar</h2>${unmatchedHtml}</section>` : ''}`);
+}
+
+async function renderSettingsPagePlaceholder() {}
+
 // ---------------- Actions (exposed for inline handlers) ----------------
 
 window.wl = {
     logout() {
+        stopRealtime();
         pb.authStore.clear();
         state.me = null;
         go('#/');
@@ -1115,6 +1497,46 @@ window.wl = {
         try { await api(`/api/admin/invites/${id}`, { method: 'DELETE' }); renderAdmin(); }
         catch (err) { toast(err.message); }
     },
+    async refreshAllTMDB(btn) {
+        if (btn) btn.disabled = true;
+        try { const res = await api('/api/tmdb/fetch-all', { method: 'POST' }); toast(`✓ ${res.shows_fetched || 0}/${res.movies_fetched || 0}`); }
+        catch (err) { toast(err.message); }
+        finally { if (btn) btn.disabled = false; }
+    },
+    async updateImportChange(batchId, changeId, payload) {
+        try { await api(`/api/import/history/${batchId}/change/${changeId}`, { method: 'POST', body: payload }); toast(t('saved')); }
+        catch (err) { toast(err.message); }
+    },
+    async applyImportBatch(batchId) {
+        try {
+            const res = await api(`/api/import/history/${batchId}/apply`, { method: 'POST' });
+            toast(`✓ ${res.applied || 0}`);
+            renderHistoryBatch(batchId);
+        } catch (err) { toast(err.message); }
+    },
+    async deleteImportBatch(batchId) {
+        if (!confirm('Delete batch?')) return;
+        try { await api(`/api/import/history/${batchId}`, { method: 'DELETE' }); go('#/import/history'); }
+        catch (err) { toast(err.message); }
+    },
+    async searchImportTMDB(batchId, name, kind) {
+        const el = document.getElementById('cand-' + name.replace(/[^a-zA-Z0-9]/g, ''));
+        if (el) el.innerHTML = loadingHtml();
+        try {
+            const res = await api(`/api/import/history/${batchId}/tmdb?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`);
+            if (el) el.innerHTML = (res.candidates || []).map(c => `<div class="flex justify-between gap-2 items-center border border-wl-border p-2">
+                <div class="text-xs">${esc(c.title)} <span class="text-wl-gray">${esc(c.year || '')}</span></div>
+                <button onclick="window.wl.resolveImportTMDB('${esc(batchId)}', '${esc(name).replace(/'/g, "\\'")}', '${esc(kind)}', ${c.tmdb_id})" class="px-2 py-1 text-[10px] uppercase tracking-widest border border-wl-border">${esc(t('add'))}</button>
+            </div>`).join('') || `<p class="text-xs text-wl-gray">${esc(t('no_activity'))}</p>`;
+        } catch (err) { if (el) el.innerHTML = errorHtml(err); }
+    },
+    async resolveImportTMDB(batchId, name, kind, tmdbId) {
+        try {
+            const res = await api(`/api/import/history/${batchId}/resolve`, { method: 'POST', body: { name, kind, tmdb_id: tmdbId } });
+            toast(`✓ ${res.applied || 0}`);
+            renderHistoryBatch(batchId);
+        } catch (err) { toast(err.message); }
+    },
 };
 
 // ---------------- Boot ----------------
@@ -1131,6 +1553,7 @@ async function boot() {
             state.me = await api('/api/me');
             state.lang = state.me.lang || state.lang;
             applyTheme(state.me.theme);
+            startRealtime();
         } catch {
             pb.authStore.clear();
             state.me = null;

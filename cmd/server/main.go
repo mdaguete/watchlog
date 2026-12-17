@@ -52,7 +52,7 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 func setupMiddleware(next http.Handler, database *db.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setupDone := database.HasUsers() && database.GetSetting("setup_complete") == "true"
-		if !setupDone && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/static/") && !strings.HasPrefix(r.URL.Path, "/spa/") {
+		if !setupDone && r.URL.Path != "/" && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/static/") && !strings.HasPrefix(r.URL.Path, "/spa/") {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
@@ -283,48 +283,29 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	// Setup (first run)
-	mux.HandleFunc("GET /setup", h.PageSetup)
-	mux.HandleFunc("POST /setup", h.HandleSetup)
-
-	// Import
-	mux.HandleFunc("GET /import", h.PageImport)
-	mux.HandleFunc("POST /import", h.HandleImport)
-	mux.HandleFunc("GET /import/history", h.PageHistoryImport)
-	mux.HandleFunc("POST /import/history", h.HandleHistoryAnalyze)
-	mux.HandleFunc("GET /import/history/{id}", h.PageHistoryBatch)
-	mux.HandleFunc("POST /import/history/{id}/change/{cid}/toggle", h.HandleHistoryToggle)
-	mux.HandleFunc("POST /import/history/{id}/change/{cid}/date", h.HandleHistoryEditDate)
-	mux.HandleFunc("POST /import/history/{id}/apply", h.HandleHistoryApply)
-	mux.HandleFunc("POST /import/history/{id}/delete", h.HandleHistoryDelete)
-	mux.HandleFunc("GET /import/history/{id}/tmdb", h.HandleHistoryTMDBSearch)
-	mux.HandleFunc("POST /import/history/{id}/resolve", h.HandleHistoryResolve)
-
-	// Auth
-	mux.HandleFunc("GET /login", h.PageLogin)
-	mux.HandleFunc("POST /login", h.HandleLogin)
-	mux.HandleFunc("GET /register", h.PageRegister)
-	mux.HandleFunc("POST /register", h.HandleRegister)
-	mux.HandleFunc("POST /logout", h.HandleLogout)
-	mux.HandleFunc("GET /forgot-password", h.PageForgotPassword)
-	mux.HandleFunc("POST /forgot-password", h.HandleForgotPassword)
-	mux.HandleFunc("GET /reset-password", h.PageResetPassword)
-	mux.HandleFunc("POST /reset-password", h.HandleResetPassword)
-	mux.HandleFunc("GET /magic-login", h.PageMagicLogin)
-	mux.HandleFunc("POST /magic-login", h.HandleMagicLogin)
-	mux.HandleFunc("GET /auth/magic", h.HandleMagicAuth)
-	mux.HandleFunc("GET /invite", h.PageAcceptInvite)
-	mux.HandleFunc("POST /invite", h.HandleAcceptInvite)
-
-	// SPA (PocketBase JS SDK) + legacy HTMX pages/APIs
+	// SPA (PocketBase JS SDK) + JSON APIs. The legacy HTMX page routes are no
+	// longer mounted; setup, auth, imports and admin are handled by the SPA.
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "web/spa/index.html")
 	})
 	mux.Handle("GET /spa/", http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa"))))
 	mux.HandleFunc("GET /api/status", h.APIStatus)
+	mux.HandleFunc("POST /api/setup", h.APISetup)
+	mux.HandleFunc("POST /api/magic-login", h.APIMagicLogin)
+	mux.HandleFunc("GET /api/auth/magic", h.APIMagicAuth)
+	mux.HandleFunc("GET /api/invite", h.APIInviteGet)
+	mux.HandleFunc("POST /api/invite", h.APIInviteAccept)
 	mux.HandleFunc("GET /api/me", h.APIMeGet)
 	mux.HandleFunc("POST /api/me", h.APIMeSave)
-	mux.HandleFunc("GET /api/continue-watching", h.APIContinueWatching)
+	mux.HandleFunc("POST /api/import", h.APIImportTVTime)
+	mux.HandleFunc("GET /api/import/history", h.APIHistoryList)
+	mux.HandleFunc("POST /api/import/history", h.APIHistoryAnalyze)
+	mux.HandleFunc("GET /api/import/history/{id}", h.APIHistoryGet)
+	mux.HandleFunc("POST /api/import/history/{id}/change/{cid}", h.APIHistoryUpdateChange)
+	mux.HandleFunc("POST /api/import/history/{id}/apply", h.APIHistoryApply)
+	mux.HandleFunc("DELETE /api/import/history/{id}", h.APIHistoryDelete)
+	mux.HandleFunc("GET /api/import/history/{id}/tmdb", h.APIHistoryTMDBSearch)
+	mux.HandleFunc("POST /api/import/history/{id}/resolve", h.APIHistoryResolve)
 	mux.HandleFunc("GET /api/continue-watching/json", h.APIContinueWatchingJSON)
 	mux.HandleFunc("GET /api/upcoming", h.APIUpcomingJSON)
 	mux.HandleFunc("GET /api/timeline/json", h.APITimelineJSON)
@@ -336,26 +317,6 @@ func main() {
 	mux.HandleFunc("DELETE /api/admin/invites/{id}", h.APIAdminRevokeInvite)
 	mux.HandleFunc("POST /api/admin/users/{id}/block", h.APIAdminToggleBlock)
 	mux.HandleFunc("DELETE /api/admin/users/{id}", h.APIAdminDeleteUser)
-	mux.HandleFunc("GET /shows", h.PageShows)
-	mux.HandleFunc("GET /shows/{id}", h.PageShow)
-	mux.HandleFunc("GET /movies", h.PageMovies)
-	mux.HandleFunc("GET /movies/{id}", h.PageMovie)
-	mux.HandleFunc("GET /stats", h.PageStats)
-	mux.HandleFunc("GET /timeline", h.PageTimeline)
-	mux.HandleFunc("GET /calendar", h.PageCalendar)
-	mux.HandleFunc("GET /api/timeline", h.APITimelineItems)
-	mux.HandleFunc("GET /search", h.PageSearch)
-	mux.HandleFunc("GET /search/results", h.SearchResults)
-	mux.HandleFunc("GET /add", h.PageAddShow)
-	mux.HandleFunc("GET /upcoming", h.PageUpcoming)
-	mux.HandleFunc("GET /settings", h.PageSettings)
-	mux.HandleFunc("POST /settings", h.SaveSettings)
-	mux.HandleFunc("GET /admin", h.PageAdmin)
-	mux.HandleFunc("POST /admin", h.SaveAdmin)
-	mux.HandleFunc("POST /admin/invites", h.AdminInviteUser)
-	mux.HandleFunc("POST /admin/invites/{id}/revoke", h.AdminRevokeInvite)
-	mux.HandleFunc("POST /admin/users/{id}/block", h.AdminToggleUserBlock)
-	mux.HandleFunc("POST /admin/users/{id}/delete", h.AdminDeleteUser)
 
 	// API: Shows
 	mux.HandleFunc("GET /api/shows", h.APIGetShows)
@@ -410,14 +371,14 @@ func main() {
 	mux.HandleFunc("POST /api/keys", h.APICreateKey)
 	mux.HandleFunc("DELETE /api/keys/{id}", h.APIDeleteKey)
 
-	// MCP endpoint
+	// MCP endpoint (registered as a native PocketBase router route)
 	mcpSrv := mcpserver.New(database, tmdbClient)
-	mux.Handle("POST /mcp", mcpSrv.Handler())
-	mux.Handle("GET /mcp", mcpSrv.Handler())
 
-	// Mount the existing HTMX application on PocketBase's router. Specific
+	// Mount the existing app routes on PocketBase's router. Specific
 	// PocketBase routes (/api/collections/..., /_/ admin UI, ...) take precedence.
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		se.Router.Any("/mcp", apis.WrapStdHandler(mcpSrv.Handler())).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
 		handler := securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database)))
 		se.Router.Any("/{path...}", apis.WrapStdHandler(handler)).
 			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
