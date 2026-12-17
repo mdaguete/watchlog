@@ -1,4 +1,4 @@
-const CACHE_NAME = 'watchlog-v1';
+const CACHE_NAME = 'watchlog-v2';
 
 // Install: cache shell assets
 self.addEventListener('install', (event) => {
@@ -27,8 +27,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        // Cache static assets
-        if (url.pathname.startsWith('/static/')) {
+        // Cache static assets (PWA icons and the SPA bundle)
+        if (url.pathname.startsWith('/static/') || url.pathname.startsWith('/spa/')) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }

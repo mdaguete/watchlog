@@ -1,6 +1,6 @@
 # WatchLog
 
-Personal TV show and movie tracking app. Self-hosted replacement for TVTime, built with Go and SQLite.
+Personal TV show and movie tracking app. Self-hosted replacement for TVTime, built with Go and embedded [PocketBase](https://pocketbase.io/docs/) (Go framework: SQLite collections, auth, REST API, admin UI and cron).
 
 ## Features
 
@@ -29,7 +29,7 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 
 ## Requirements
 
-- Go 1.22+ (uses new mux routing syntax)
+- Go 1.27+ (PocketBase v0.43+ and Go 1.22+ mux routing)
 - [Optional] Nix (for development shell)
 - [Optional] Docker (for containerized deployment)
 - [Optional] GoReleaser (for creating releases)
@@ -48,7 +48,9 @@ docker run -d \
   watchlog
 ```
 
-The database is automatically created at `/data/watchlog.db` on first run.
+The PocketBase database is automatically created at `/data/data.db` on first run. If a legacy `/data/watchlog.db` exists, it is imported automatically into PocketBase collections on startup.
+
+The PocketBase admin dashboard is available at `/_/`. Create a superuser with `watchdog --datadir /data superuser-create <email> <password>` (or via the one-time installer link printed on first start).
 
 ### With Make (development)
 
@@ -173,13 +175,16 @@ curl -X POST http://localhost:8080/api/tmdb/fetch-all
 
 ```
 cmd/server/          Web server (API + HTMX frontend)
-internal/db/         SQLite with WAL, auto-migrations
+internal/db/         PocketBase-backed data repository + legacy watchlog.db importer
+internal/pbapp/      Embedded PocketBase app bootstrap + native record hooks
+internal/pbmigrations/ PocketBase Go migrations (collections + API rules)
 internal/models/     Domain models
-internal/handlers/   HTTP handlers (API + pages)
+internal/handlers/   HTTP handlers (SPA JSON API + legacy HTMX pages)
+web/spa/             SPA frontend (PocketBase JS SDK, hash router)
 internal/i18n/       Internationalization (ES/EN)
 internal/importer/   CSV import logic (TVTime)
 internal/tmdb/       TMDB API client
-internal/auth/       Password hashing, sessions, cookies
+internal/auth/       Password hashing, PocketBase auth tokens, cookies
 internal/mail/       SMTP email sending
 internal/ratelimit/  Login rate limiting
 internal/cache/      Disk image cache
@@ -203,15 +208,15 @@ GoReleaser builds for linux/darwin × amd64/arm64 and includes web templates in 
 
 ## Tech Stack
 
-- **Backend**: Go (stdlib `net/http`, no frameworks)
-- **Database**: SQLite with WAL mode
-- **Frontend**: HTML + HTMX + Tailwind CSS (CDN)
+- **Backend**: Go + embedded PocketBase (Go framework: router, collections, REST API, admin UI, cron)
+- **Database**: PocketBase SQLite (`data.db`) with WAL mode
+- **Frontend**: SPA with PocketBase JS SDK + Tailwind CSS (CDN); legacy HTMX pages remain for setup/imports/magic links
 - **Design**: Minimalist editorial style
 - **Metadata**: TMDB API v3
 - **Build**: Make + GoReleaser
 - **Container**: Distroless (nonroot)
 - **Dev**: Nix flake (devShell)
-- **Auth**: bcrypt password hashing, cookie sessions
+- **Auth**: PocketBase auth collection (bcrypt passwords, JWT auth tokens), cookie session
 - **i18n**: Spanish/English with browser detection + user preference
 
 ## License

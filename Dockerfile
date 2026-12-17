@@ -1,5 +1,5 @@
 # Go builder stage - always runs on the build host's native platform
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS builder
 
 ARG TARGETOS
 ARG TARGETARCH

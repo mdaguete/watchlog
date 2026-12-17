@@ -21,4 +21,4 @@ snapshot:
 	goreleaser release --snapshot --clean
 
 clean:
-	rm -rf bin/ dist/ watchlog.db watchlog.db-wal watchlog.db-shm
+	rm -rf bin/ dist/ watchlog.db watchlog.db-wal watchlog.db-shm data.db data.db-wal data.db-shm auxiliary.db auxiliary.db-wal auxiliary.db-shm

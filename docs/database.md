@@ -1,87 +1,109 @@
 # Database
 
-SQLite with WAL mode, single `.db` file. Pure Go driver (`modernc.org/sqlite`, no CGO).
+WatchLog uses **embedded PocketBase** (`ganigeorgiev.com/pocketbase/pocketbase`, Go framework) as its backend. PocketBase stores everything in SQLite (`data.db` + `auxiliary.db`) in the configured `-datadir`, with WAL mode and the pure Go `modernc.org/sqlite` driver (no CGO).
 
-## Schema & Constraints
+## Collections
 
-- `MaxOpenConns(1)` — SQLite doesn't support concurrent writes
-- WAL mode for concurrent reads during writes
-- Episode UNIQUE constraint: `(user_id, show_id, season_number, episode_number)` — an episode is recorded once per user
-- `watched_at` dates stored in Go format (`2006-01-02 15:04:05 +0000 UTC`), not ISO 8601. Use `substr(watched_at, 1, 7)` in SQL instead of `strftime()`
+Domain data lives in PocketBase collections created by Go migrations in `internal/pbmigrations/migrations.go`:
 
-## Deadlock Rules
+| Collection | Purpose |
+|------------|---------|
+| `users` | PocketBase **auth collection** (email/password, username, lang, region, theme, blocked) |
+| `shows` / `movies` | Shared TMDB catalog |
+| `user_shows` / `user_movies` | Per-user tracking/watch records |
+| `episodes` | Per-user watched episodes |
+| `watch_stats` | Monthly watch statistics |
+| `show_progress` | Per-user show progress |
+| `upcoming_cache` | Next airing episode cache |
+| `season_episodes` / `episode_details` | TMDB season/episode metadata cache |
+| `provider_cache` | Streaming availability cache per region |
+| `settings` | Key/value app configuration |
+| `magic_links` | Password reset / magic login tokens |
+| `api_keys` | Hashed MCP API keys (`wl_` prefix, SHA-256) |
+| `invitations` | User invitations |
+| `import_batches` / `import_changes` / `import_unmatched` | Viewing-history import staging |
 
-**Critical**: never hold a `rows` cursor open while calling `Exec` — this deadlocks with `MaxOpenConns(1)`. Always read rows into a slice first, close the cursor, then execute writes.
+- Relations use PocketBase relation fields named `user_id`, `show_id`, `movie_id`, `batch_id` (with cascade delete).
+- Record IDs are **numeric strings** (custom PocketBase ID field pattern `^[0-9]+$`) so the existing int64 handler/model IDs and legacy data IDs remain compatible. New records get `MAX(id)+1`.
+- Unique constraints match the old schema (e.g. `episodes(user_id, show_id, season_number, episode_number)`, `user_shows(user_id, show_id)`).
+- **API rules** (`internal/pbmigrations/rules.go`): `shows`/`movies`/metadata caches are readable by any authenticated user; `user_shows`/`episodes`/`user_movies` are owner-only (`user_id = @request.auth.id`) for full CRUD; `watch_stats`/`show_progress`/`api_keys` are owner-readable; `settings`/`magic_links`/`invitations`/`import_*` stay superuser-only. `users` allows public create (hook-gated by `auth_registration`), reads/updates/deletes are superuser-only.
+- **Record hooks** (`internal/pbapp/hooks.go`): block/registration/password-login guards for `users`, and episode/movie counters, auto-archive and `watch_stats` sync for PocketBase record writes (SPA/admin/REST). Legacy raw-SQL handlers bypass hooks intentionally and keep their own logic.
+- PB-generated record IDs use `[1-9][0-9]{14}` (15-digit numeric) so they are safe as int64 and JS numbers; legacy/sequential IDs remain compatible.
+- The PocketBase admin dashboard is served at `/_/`.
 
 ## Migrations
 
-- Automatic on startup via `schema_migrations` table
-- Each migration is a Go function that runs in a transaction (rollback on failure)
-- Detects pre-existing databases and bootstraps version without re-running migrations
-- Migration code in `internal/db/migrations.go` (v1–v20)
+- PocketBase system + app migrations run automatically on startup (`pbapp.Bootstrap` → `RunAllMigrations`).
+- Schema changes are PocketBase Go migrations registered in `core.AppMigrations`.
+- PocketBase records its applied migrations in `_migrations`.
 
-### Recent migrations
+## Legacy `watchlog.db` import
 
-- **v13**: `watched_at` normalized to ISO-8601 text
-- **v14**: `movies.release_date` (year-aware matching)
-- **v15**: merge duplicate catalog shows by name
-- **v16**: viewing-history import staging tables (`import_batches`, `import_changes`)
-- **v17**: viewing-history unmatched entries (`import_unmatched`)
-- **v18**: drop the unused `lists` / `list_items` tables (Lists feature removed)
-- **v19**: `providers` columns on shows/movies (legacy; superseded by v20's cache)
-- **v20**: per-user `users.region` + `provider_cache` (streaming availability per region)
+- On startup, if `<datadir>/watchlog.db` exists and the `legacy_migrated` setting is not `true`, `db.MigrateLegacy` imports all old tables into PocketBase collections preserving IDs, normalizing dates, hashing plaintext API keys, and creating PocketBase auth records for users (bcrypt hashes preserved).
+- The legacy file is left untouched; the marker prevents re-import. Run manually with `watchdog --datadir /data migrate-legacy [path]`.
+
+## Date storage
+
+- `watched_at` and other domain date columns are stored as sortable text in `2006-01-02 15:04:05` (local time, no timezone). `substr(watched_at, 1, 7)` works for monthly grouping.
+- PocketBase system timestamps (`users.created`, `users.updated`) use PocketBase's `2006-01-02 15:04:05.000Z` layout; `parseDBTime` accepts both.
+- Empty/NULL legacy dates are stored as `''` (PocketBase text fields are `NOT NULL DEFAULT ''`), so queries use `= ''` / `!= ''` instead of `IS NULL`.
+
+## Deadlock Rules
+
+**Critical**: `db.conn` is PocketBase's non-concurrent SQLite pool (single connection). Never hold a `rows` cursor open while calling `Exec` or a PocketBase record operation — read rows into a slice, close the cursor, then execute writes.
 
 ## Backup
 
-- **Backup before migration**: copies DB file to `backups/` folder before applying pending migrations
-- Single-file backup (just copy the `.db` file when WAL is checkpointed)
+- `db.Backup(label)` checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies `data.db` to `backups/` next to it.
+- PocketBase also supports native backups via its API/dashboard.
 
-## Post-Migration TMDB Refresh
+## Auth
 
-- Migrations can flag `NeedsTMDBRefresh: true`
-- On startup, if pending, a background goroutine runs a full TMDB refresh automatically
-- Implemented in `internal/worker/refresh.go` → `RunTMDBRefresh`
-
-## Sessions
-
-- Session tokens: 32 bytes from `crypto/rand`, stored in SQLite `sessions` table (persistent across restarts)
-- Periodic cleanup of expired sessions (goroutine)
+- PocketBase auth collection `users` with bcrypt password hashes.
+- Login/register/magic link/invitation flows issue PocketBase auth JWTs (`record.NewAuthToken()`) stored in the `watchlog_session` cookie (30-day token duration).
+- `auth.SessionStore` validates tokens via `app.FindAuthRecordByToken`; blocked users are rejected.
+- Logout clears the cookie (JWTs are stateless). Password changes rotate the PocketBase token key, invalidating old tokens.
 
 ## Watch Stats
 
-- `watch_stats` table incremented in real-time when marking episodes via web
-- Stats imported from CSV then recalculated from actual DB data (episodes + movies `watched_at`)
+- `watch_stats` is incremented in real time when marking episodes via web.
+- Stats imported from CSV are merged/recalculated from actual episodes + movies `watched_at`.
 
 ## CSV Importer
 
-- TVTime export has ~50 CSV files, only ~9 are used
-- `tracking-prod-records-v2.csv` (watch-episode-*): main episode source with dates
-- `user_tv_show_data.csv` field `nb_episodes_seen` is the real total episode count per show
-- Individual imported episodes are a subset (TVTime only exports recent tracking)
-- Movies come from two sources: watch history + ratings
-- Watch stats are imported from CSV then recalculated from actual DB data to cover periods not in the CSV
+- TVTime export has ~50 CSV files, only ~9 are used.
+- `tracking-prod-records-v2.csv` (watch-episode-*): main episode source with dates.
+- `user_tv_show_data.csv` field `nb_episodes_seen` is the real total episode count per show.
+- Individual imported episodes are a subset (TVTime only exports recent tracking).
+- Movies come from two sources: watch history + ratings.
+- Watch stats are imported from CSV then recalculated from actual DB data to cover periods not in the CSV.
 
 ## Episodes & Seasons
 
-- Users can mark/unmark individual episodes (toggle)
-- "Mark all" button on a season toggles: marks all if any unwatched, unmarks all if all watched
-- Episode count per season comes from TMDB (fallback: max episode number seen)
-- **Auto-archive**: when all episodes are watched and show status is "Ended"/"Canceled", the show is automatically archived
-- **Auto-unarchive**: unmarking an episode on a completed+archived show unarchives it
+- Users can mark/unmark individual episodes (toggle).
+- "Mark all" button on a season toggles: marks all if any unwatched, unmarks all if all watched.
+- Episode count per season comes from TMDB (fallback: max episode number seen).
+- **Auto-archive**: when all episodes are watched and show status is "Ended"/"Canceled", the show is automatically archived.
+- **Auto-unarchive**: unmarking an episode on a completed+archived show unarchives it.
 
 ## Security (DB-related)
 
-- bcrypt password hashing (DefaultCost)
-- API keys stored hashed in `api_keys` table, prefixed `wl_`
-- Rate limiting: max 5 failed login attempts per IP / 15-minute window (in-memory, not DB)
-- User blocking: blocked users cannot login (managed via `watchdog` CLI)
+- bcrypt password hashing (DefaultCost, PocketBase password field)
+- API keys stored hashed in `api_keys`, prefixed `wl_`
+- Rate limiting: max 5 failed login attempts per IP / 15-minute window (in-memory)
+- User blocking: blocked users cannot login and their auth tokens are rejected
 
 ## Key Files
 
 | File | Responsibility |
 |------|---------------|
-| `internal/db/db.go` | Schema, migrations, all queries |
-| `internal/db/migrations.go` | Database migrations (v1–v20) |
+| `internal/pbapp/pbapp.go` | PocketBase app creation/bootstrap |
+| `internal/pbapp/hooks.go` | Native PocketBase record/auth hooks |
+| `internal/pbmigrations/migrations.go` | Collection schema migrations |
+| `internal/pbmigrations/rules.go` | Collection API rules + ID pattern upgrade |
+| `internal/db/db.go` | Repository queries over PocketBase collections |
+| `internal/db/import_batches.go` | Viewing-history import staging queries |
+| `internal/db/legacy.go` | Legacy `watchlog.db` importer |
 | `internal/models/models.go` | Domain structs |
 | `internal/importer/importer.go` | CSV parsing logic for TVTime export |
-| `internal/auth/auth.go` | Password hashing, sessions, cookies |
+| `internal/auth/auth.go` | PocketBase auth tokens, password hashing, cookies |

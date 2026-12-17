@@ -1,5 +1,9 @@
 # Frontend
 
+> **Current primary UI**: the SPA in `web/spa/` using the PocketBase JS SDK. See [docs/spa.md](spa.md).
+> The rest of this document describes the legacy HTMX/Go-template pages that remain served at their
+> old paths (setup wizard, magic links, imports, old admin) and the shared design/i18n/PWA rules.
+
 HTML + HTMX + Tailwind CSS (CDN). No JS frameworks.
 
 ## Design Principles

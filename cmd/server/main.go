@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"html/template"
 	"log"
@@ -13,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/joho/godotenv"
 
 	"github.com/mdaguete/watchlog/internal/auth"
@@ -21,6 +22,7 @@ import (
 	"github.com/mdaguete/watchlog/internal/handlers"
 	"github.com/mdaguete/watchlog/internal/i18n"
 	mcpserver "github.com/mdaguete/watchlog/internal/mcp"
+	"github.com/mdaguete/watchlog/internal/pbapp"
 	"github.com/mdaguete/watchlog/internal/tmdb"
 	"github.com/mdaguete/watchlog/internal/worker"
 )
@@ -50,7 +52,7 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 func setupMiddleware(next http.Handler, database *db.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setupDone := database.HasUsers() && database.GetSetting("setup_complete") == "true"
-		if !setupDone && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/static/") {
+		if !setupDone && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/static/") && !strings.HasPrefix(r.URL.Path, "/spa/") {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
@@ -88,12 +90,19 @@ func main() {
 	// Ensure data directory exists
 	os.MkdirAll(*dataDir, 0755)
 
-	dbFile := filepath.Join(*dataDir, "watchlog.db")
-	database, err := db.New(dbFile)
-	if err != nil {
-		log.Fatalf("Failed to open database: %v", err)
+	// Embedded PocketBase backend (data.db, collections, auth, router, admin).
+	app := pbapp.New(*dataDir)
+	if err := pbapp.Bootstrap(app); err != nil {
+		log.Fatalf("Failed to initialize PocketBase: %v", err)
 	}
-	defer database.Close()
+	database := db.NewWithApp(app, filepath.Join(*dataDir, "data.db"))
+
+	// Auto-import a legacy watchlog.db database on first start.
+	if migrated, err := database.MigrateLegacy(filepath.Join(*dataDir, "watchlog.db")); err != nil {
+		log.Fatalf("Failed to migrate legacy database: %v", err)
+	} else if migrated {
+		log.Println("Legacy watchlog.db imported into PocketBase collections")
+	}
 
 	// TMDB client: env var takes priority, then DB setting
 	tmdbKey := os.Getenv("TMDB_API_KEY")
@@ -156,10 +165,21 @@ func main() {
 		}
 	}
 
-	// Start background worker for upcoming episodes cache
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	worker.StartUpcomingRefresher(ctx, database, tmdbClient)
+	// Schedule background jobs with PocketBase's cron.
+	app.Cron().MustAdd("watchlog-upcoming", "0 3 * * *", func() {
+		worker.RefreshUpcomingCache(database, tmdbClient)
+	})
+	app.Cron().MustAdd("watchlog-cleanup-magic-links", "0 * * * *", func() {
+		database.CleanExpiredMagicLinks()
+	})
+
+	// Run the initial upcoming cache refresh once on startup.
+	if tmdbClient.Enabled() {
+		go func() {
+			log.Println("Worker: initial upcoming cache refresh starting...")
+			worker.RefreshUpcomingCache(database, tmdbClient)
+		}()
+	}
 
 	// Run pending TMDB refresh if a migration flagged it
 	if database.TMDBRefreshPending() && tmdbClient.Enabled() {
@@ -206,16 +226,24 @@ func main() {
 		},
 		"LocName": func(lang, name, nameES, nameEN string) string {
 			if lang == "en" {
-				if nameEN != "" { return nameEN }
+				if nameEN != "" {
+					return nameEN
+				}
 				return name
 			}
-			if nameES != "" { return nameES }
+			if nameES != "" {
+				return nameES
+			}
 			return name
 		},
 		"ImgURL": func(url string) string {
-			if imgCache == nil || url == "" { return url }
+			if imgCache == nil || url == "" {
+				return url
+			}
 			local, err := imgCache.Ensure(url)
-			if err != nil { return url }
+			if err != nil {
+				return url
+			}
 			return local
 		},
 		"min": func(a, b int) int {
@@ -288,9 +316,26 @@ func main() {
 	mux.HandleFunc("GET /invite", h.PageAcceptInvite)
 	mux.HandleFunc("POST /invite", h.HandleAcceptInvite)
 
-	// Web pages
-	mux.HandleFunc("GET /", h.PageDashboard)
+	// SPA (PocketBase JS SDK) + legacy HTMX pages/APIs
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "web/spa/index.html")
+	})
+	mux.Handle("GET /spa/", http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa"))))
+	mux.HandleFunc("GET /api/status", h.APIStatus)
+	mux.HandleFunc("GET /api/me", h.APIMeGet)
+	mux.HandleFunc("POST /api/me", h.APIMeSave)
 	mux.HandleFunc("GET /api/continue-watching", h.APIContinueWatching)
+	mux.HandleFunc("GET /api/continue-watching/json", h.APIContinueWatchingJSON)
+	mux.HandleFunc("GET /api/upcoming", h.APIUpcomingJSON)
+	mux.HandleFunc("GET /api/timeline/json", h.APITimelineJSON)
+	mux.HandleFunc("GET /api/calendar/json", h.APICalendarJSON)
+	mux.HandleFunc("GET /api/tmdb/search", h.APITMDBSearch)
+	mux.HandleFunc("GET /api/admin", h.APIAdminGet)
+	mux.HandleFunc("POST /api/admin", h.APIAdminSave)
+	mux.HandleFunc("POST /api/admin/invites", h.APIAdminInvite)
+	mux.HandleFunc("DELETE /api/admin/invites/{id}", h.APIAdminRevokeInvite)
+	mux.HandleFunc("POST /api/admin/users/{id}/block", h.APIAdminToggleBlock)
+	mux.HandleFunc("DELETE /api/admin/users/{id}", h.APIAdminDeleteUser)
 	mux.HandleFunc("GET /shows", h.PageShows)
 	mux.HandleFunc("GET /shows/{id}", h.PageShow)
 	mux.HandleFunc("GET /movies", h.PageMovies)
@@ -370,31 +415,34 @@ func main() {
 	mux.Handle("POST /mcp", mcpSrv.Handler())
 	mux.Handle("GET /mcp", mcpSrv.Handler())
 
-	log.Printf("Listening on http://localhost%s", *addr)
+	// Mount the existing HTMX application on PocketBase's router. Specific
+	// PocketBase routes (/api/collections/..., /_/ admin UI, ...) take precedence.
+	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		handler := securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database)))
+		se.Router.Any("/{path...}", apis.WrapStdHandler(handler)).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
+		return se.Next()
+	})
 
-	srv := &http.Server{
-		Addr:         *addr,
-		Handler:      securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database))),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 120 * time.Second, // high for SSE streaming
-		IdleTimeout:  120 * time.Second,
-	}
+	log.Printf("Listening on %s (PocketBase admin UI: /_)", *addr)
 
-	// Graceful shutdown
+	// Graceful shutdown via PocketBase's terminate hook.
 	go func() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		log.Println("Shutting down...")
-		cancel() // stop background worker
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer shutdownCancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("HTTP shutdown error: %v", err)
-		}
+		ev := &core.TerminateEvent{App: app}
+		_ = app.OnTerminate().Trigger(ev, func(e *core.TerminateEvent) error {
+			return e.App.ClearBootstrap()
+		})
 	}()
 
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+	if err := apis.Serve(app, apis.ServeConfig{
+		HttpAddr:        *addr,
+		ShowStartBanner: false,
+		AllowedOrigins:  []string{"*"},
+	}); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
 	log.Println("Server stopped")

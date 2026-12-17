@@ -1,6 +1,6 @@
 # watchdog - WatchLog Admin CLI
 
-Command-line tool for administering a WatchLog instance. Operates directly on the SQLite database — no running server required.
+Command-line tool for administering a WatchLog instance. Operates directly on the PocketBase data directory (`data.db`) — no running server required.
 
 ## Installation
 
@@ -14,7 +14,7 @@ The `watchdog` binary is included in:
 watchdog --datadir <path> <command> [args...]
 ```
 
-The `--datadir` flag points to the directory containing `watchlog.db`.
+The `--datadir` flag points to the WatchLog data directory containing PocketBase's `data.db` (and optionally a legacy `watchlog.db`, which is imported automatically on first access).
 
 ## Commands
 
@@ -41,6 +41,17 @@ watchdog --datadir /data user-unblock <username>
 
 # Delete a user and ALL their data (episodes, movies, lists, etc.)
 watchdog --datadir /data user-delete <username>
+```
+
+### PocketBase
+
+```bash
+# Create a PocketBase dashboard superuser (for /_/ admin UI)
+watchdog --datadir /data superuser-create admin@example.com <password>
+
+# Import a legacy watchlog.db manually (normally automatic on startup)
+watchdog --datadir /data migrate-legacy
+watchdog --datadir /data migrate-legacy /path/to/watchlog.db
 ```
 
 ### Configuration
@@ -75,7 +86,7 @@ watchdog --datadir /data config-del <key>
 ### Database
 
 ```bash
-# Show database info (path, size, schema version, user count)
+# Show database info (path, size, applied migrations, user count)
 watchdog --datadir /data db-info
 
 # Compact the database (reclaim space after deletions)

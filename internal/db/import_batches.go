@@ -42,14 +42,15 @@ type ImportChange struct {
 
 // CreateImportBatch inserts a new batch and returns its id.
 func (db *DB) CreateImportBatch(userID int64, source, filename string, entries, seriesMatched int, unmatched []string) (int64, error) {
-	res, err := db.conn.Exec(
-		`INSERT INTO import_batches (user_id, source, filename, status, entries, series_matched, unmatched_series, created_at)
-		 VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
-		userID, source, filename, entries, seriesMatched, strings.Join(unmatched, "\n"), time.Now().UTC().Format(time.RFC3339))
+	var id int64
+	err := db.conn.QueryRow(
+		`INSERT INTO import_batches (id, user_id, source, filename, status, entries, series_matched, unmatched_series, created_at, applied_at)
+		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_batches), ?, ?, ?, 'pending', ?, ?, ?, ?, '') RETURNING id`,
+		userID, source, filename, entries, seriesMatched, strings.Join(unmatched, "\n"), time.Now().UTC().Format(time.RFC3339)).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 // AddImportChanges bulk-inserts the proposed changes for a batch.
@@ -59,8 +60,8 @@ func (db *DB) AddImportChanges(batchID int64, changes []ImportChange) error {
 		return err
 	}
 	stmt, err := tx.Prepare(
-		`INSERT INTO import_changes (batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`)
+		`INSERT INTO import_changes (id, batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
+		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_changes), ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`)
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -85,8 +86,8 @@ func (db *DB) AddImportChangesApplied(batchID int64, changes []ImportChange) err
 		return err
 	}
 	stmt, err := tx.Prepare(
-		`INSERT INTO import_changes (batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`)
+		`INSERT INTO import_changes (id, batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
+		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_changes), ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`)
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -248,6 +249,13 @@ func (db *DB) SetImportBatchStatus(id int64, status string) error {
 
 // DeleteImportBatch removes a batch and its changes (FK cascade).
 func (db *DB) DeleteImportBatch(id, userID int64) error {
+	// Ensure the batch belongs to the user before removing children.
+	var owner int64
+	if err := db.conn.QueryRow(`SELECT user_id FROM import_batches WHERE id = ?`, id).Scan(&owner); err != nil || owner != userID {
+		return nil
+	}
+	db.conn.Exec(`DELETE FROM import_changes WHERE batch_id = ?`, id)
+	db.conn.Exec(`DELETE FROM import_unmatched WHERE batch_id = ?`, id)
 	_, err := db.conn.Exec(`DELETE FROM import_batches WHERE id = ? AND user_id = ?`, id, userID)
 	return err
 }
@@ -286,8 +294,8 @@ func (db *DB) AddImportUnmatched(batchID int64, entries []UnmatchedEntry) error 
 		return err
 	}
 	stmt, err := tx.Prepare(
-		`INSERT INTO import_unmatched (batch_id, kind, netflix_name, season, netflix_episode, watched_date, resolved)
-		 VALUES (?, ?, ?, ?, ?, ?, 0)`)
+		`INSERT INTO import_unmatched (id, batch_id, kind, netflix_name, season, netflix_episode, watched_date, resolved)
+		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_unmatched), ?, ?, ?, ?, ?, ?, 0)`)
 	if err != nil {
 		tx.Rollback()
 		return err

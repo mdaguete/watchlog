@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -15,32 +16,20 @@ const (
 	SessionDuration   = 30 * 24 * time.Hour // 30 days
 )
 
-// SessionDB defines the persistence interface for session storage.
-// Implemented by *db.DB to avoid circular imports.
-type SessionDB interface {
-	CreateSession(token string, userID int64, expiresAt time.Time) error
-	GetSession(token string) (int64, bool)
-	DeleteSession(token string) error
-	CleanExpiredSessions() error
+// TokenStore defines the auth token persistence backed by PocketBase's auth
+// collection. Implemented by *db.DB to avoid circular imports.
+type TokenStore interface {
+	CreateAuthToken(userID int64) (string, error)
+	ValidateAuthToken(token string) (int64, bool)
+	DeleteAuthToken(token string) error
 }
 
 type SessionStore struct {
-	db SessionDB
+	store TokenStore
 }
 
-func NewSessionStore(db SessionDB) *SessionStore {
-	store := &SessionStore{db: db}
-	// Periodically clean expired sessions
-	go func() {
-		ticker := time.NewTicker(1 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := store.db.CleanExpiredSessions(); err != nil {
-				log.Printf("session cleanup error: %v", err)
-			}
-		}
-	}()
-	return store
+func NewSessionStore(store TokenStore) *SessionStore {
+	return &SessionStore{store: store}
 }
 
 func HashPassword(password string) (string, error) {
@@ -53,21 +42,22 @@ func CheckPassword(hash, password string) bool {
 }
 
 func (s *SessionStore) Create(userID int64) string {
-	token := generateToken()
-	expiresAt := time.Now().Add(SessionDuration)
-	if err := s.db.CreateSession(token, userID, expiresAt); err != nil {
-		log.Printf("session create error: %v", err)
+	token, err := s.store.CreateAuthToken(userID)
+	if err != nil {
+		log.Printf("auth token create error: %v", err)
 		return ""
 	}
 	return token
 }
 
 func (s *SessionStore) Get(token string) (int64, bool) {
-	return s.db.GetSession(token)
+	return s.store.ValidateAuthToken(token)
 }
 
 func (s *SessionStore) Delete(token string) {
-	s.db.DeleteSession(token)
+	if err := s.store.DeleteAuthToken(token); err != nil {
+		log.Printf("auth token delete error: %v", err)
+	}
 }
 
 func SetSessionCookie(w http.ResponseWriter, token string) {
@@ -92,6 +82,9 @@ func ClearSessionCookie(w http.ResponseWriter) {
 }
 
 func GetSessionToken(r *http.Request) string {
+	if h := strings.TrimSpace(r.Header.Get("Authorization")); len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil {
 		return ""
@@ -99,12 +92,12 @@ func GetSessionToken(r *http.Request) string {
 	return cookie.Value
 }
 
+// GenerateToken returns a random 32-byte hex token (used for magic links and
+// invitations).
 func GenerateToken() string {
 	b := make([]byte, 32)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
 	return hex.EncodeToString(b)
-}
-
-func generateToken() string {
-	return GenerateToken()
 }
