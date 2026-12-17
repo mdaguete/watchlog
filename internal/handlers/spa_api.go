@@ -302,6 +302,7 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(req.WatchLogURL); v != "" {
 		h.DB.SetSetting("watchlog_url", strings.TrimRight(v, "/"))
 	}
+	h.syncMailSettings()
 	setBool := func(key string, val *bool) {
 		if val == nil {
 			return
@@ -355,7 +356,7 @@ func (h *Handler) APIAdminInvite(w http.ResponseWriter, r *http.Request) {
 			html.EscapeString(i18n.T(lang, "invite.email_body")),
 			html.EscapeString(inviteURL),
 			html.EscapeString(inviteURL))
-		if err := mail.Send(smtpCfg, email, i18n.T(lang, "email.invite_subject"), body); err != nil {
+		if err := h.sendMail(email, i18n.T(lang, "email.invite_subject"), body); err != nil {
 			log.Printf("failed to send invitation email to %s: %v", email, err)
 		}
 	}

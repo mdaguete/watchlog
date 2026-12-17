@@ -58,6 +58,7 @@ WatchLog is a self-hosted replacement for TVTime. Multi-user TV show and movie t
 | `internal/handlers/handlers.go` | HTTP handlers (API + pages) |
 | `internal/tmdb/client.go` | TMDB API v3 client |
 | `internal/auth/auth.go` | PocketBase auth tokens, password hashing, cookies |
+| `internal/mail/pocketbase.go` | Sync SMTP to PocketBase settings + send via PocketBase mailer |
 | `internal/worker/upcoming.go` | Background worker (upcoming episodes) |
 | `internal/mcp/server.go` | MCP server + auth |
 | `web/templates/layout.html` | `head` and `foot` partials |
@@ -94,6 +95,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 | [docs/spa.md](docs/spa.md) | SPA frontend, PocketBase JS SDK, collection rules, hooks, JSON API |
 | [docs/frontend.md](docs/frontend.md) | Legacy HTMX templates, dark mode, PWA, i18n, design decisions, pages |
 | [docs/tmdb.md](docs/tmdb.md) | API client, fetch/refresh operations, episode details, search, worker |
+| [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
 | [docs/MCP.md](docs/MCP.md) | MCP server, tools, API key auth, agent configuration |
 | [docs/CLI.md](docs/CLI.md) | watchdog admin CLI documentation |
 

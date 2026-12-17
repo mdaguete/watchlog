@@ -57,6 +57,11 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 - `db.Backup(label)` checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and copies `data.db` to `backups/` next to it.
 - PocketBase also supports native backups via its API/dashboard.
 
+## Email
+
+- SMTP config (`settings.smtp_url`) and public URL (`settings.watchlog_url`) are migrated on startup into PocketBase's native `SMTP`/`Meta` app settings (`internal/mail/pocketbase.go`).
+- Emails (reset, magic link, invitations) are sent through `app.NewMailClient().Send(...)` (PocketBase mailer). See [docs/mail.md](mail.md).
+
 ## Auth
 
 - PocketBase auth collection `users` with bcrypt password hashes.

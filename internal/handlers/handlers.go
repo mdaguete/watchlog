@@ -313,6 +313,24 @@ func (h *Handler) getWatchLogURL() string {
 	return h.DB.GetSetting("watchlog_url")
 }
 
+// syncMailSettings mirrors the legacy smtp_url/watchlog_url settings into
+// PocketBase's native SMTP/meta settings.
+func (h *Handler) syncMailSettings() {
+	if err := mail.SyncPocketBase(h.DB.App(), h.DB.GetSetting("smtp_url"), h.DB.GetSetting("watchlog_url")); err != nil {
+		log.Printf("SMTP: failed to sync PocketBase mail settings: %v", err)
+	}
+}
+
+// sendMail sends an HTML email through PocketBase's native mail client.
+func (h *Handler) sendMail(to, subject, body string) error {
+	if !mail.Configured(h.DB.App()) {
+		if err := mail.SyncPocketBase(h.DB.App(), h.DB.GetSetting("smtp_url"), h.DB.GetSetting("watchlog_url")); err != nil {
+			return err
+		}
+	}
+	return mail.SendViaPocketBase(h.DB.App(), to, subject, body)
+}
+
 func (h *Handler) getDefaultLogin() string {
 	d := h.DB.GetSetting("auth_default_login")
 	if d == "" {
@@ -377,7 +395,7 @@ func (h *Handler) HandleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		html.EscapeString(resetURL),
 		html.EscapeString(resetURL))
 
-	if err := mail.Send(smtpCfg, user.Email, i18n.T(lang, "email.reset_subject"), body); err != nil {
+	if err := h.sendMail(user.Email, i18n.T(lang, "email.reset_subject"), body); err != nil {
 		log.Printf("failed to send reset email to %s: %v", user.Email, err)
 	} else {
 		log.Printf("ACTION: password reset email sent to user=%q", user.Username)
@@ -497,7 +515,7 @@ func (h *Handler) HandleMagicLogin(w http.ResponseWriter, r *http.Request) {
 		html.EscapeString(magicURL),
 		html.EscapeString(magicURL))
 
-	if err := mail.Send(smtpCfg, user.Email, i18n.T(lang, "email.magic_subject"), body); err != nil {
+	if err := h.sendMail(user.Email, i18n.T(lang, "email.magic_subject"), body); err != nil {
 		log.Printf("failed to send magic link email to %s: %v", user.Email, err)
 	} else {
 		log.Printf("ACTION: magic login email sent to user=%q", user.Username)
@@ -1875,6 +1893,7 @@ func (h *Handler) SaveAdmin(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(r.FormValue("watchlog_url")); v != "" {
 		h.DB.SetSetting("watchlog_url", strings.TrimRight(v, "/"))
 	}
+	h.syncMailSettings()
 
 	// Auth options
 	if r.FormValue("auth_registration") == "on" {
@@ -1948,7 +1967,7 @@ func (h *Handler) AdminInviteUser(w http.ResponseWriter, r *http.Request) {
 			html.EscapeString(i18n.T(lang, "invite.email_body")),
 			html.EscapeString(inviteURL),
 			html.EscapeString(inviteURL))
-		if err := mail.Send(smtpCfg, email, i18n.T(lang, "email.invite_subject"), body); err != nil {
+		if err := h.sendMail(email, i18n.T(lang, "email.invite_subject"), body); err != nil {
 			log.Printf("failed to send invitation email to %s: %v", email, err)
 		}
 	}
@@ -2197,6 +2216,7 @@ func (h *Handler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		if v := strings.TrimSpace(r.FormValue("watchlog_url")); v != "" {
 			h.DB.SetSetting("watchlog_url", strings.TrimRight(v, "/"))
 		}
+		h.syncMailSettings()
 		// Auth options
 		if r.FormValue("auth_registration") == "on" {
 			h.DB.SetSetting("auth_registration", "enabled")

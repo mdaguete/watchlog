@@ -6,6 +6,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
+	"github.com/mdaguete/watchlog/internal/mail"
 	_ "github.com/mdaguete/watchlog/internal/pbmigrations"
 )
 
@@ -33,6 +34,11 @@ func Bootstrap(app *pocketbase.PocketBase) error {
 		return err
 	}
 	registerHooks(app)
+	// Migrate WatchLog's legacy SMTP/URL settings into PocketBase's native
+	// mailer/meta settings on every startup (idempotent).
+	if err := mail.SyncPocketBase(app, settingValue(app, "smtp_url"), settingValue(app, "watchlog_url")); err != nil {
+		app.Logger().Warn("failed to sync mail settings to PocketBase", "error", err)
+	}
 	return nil
 }
 

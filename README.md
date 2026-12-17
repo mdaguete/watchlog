@@ -217,6 +217,7 @@ GoReleaser builds for linux/darwin × amd64/arm64 and includes web templates in 
 - **Container**: Distroless (nonroot)
 - **Dev**: Nix flake (devShell)
 - **Auth**: PocketBase auth collection (bcrypt passwords, JWT auth tokens), cookie session
+- **Email**: PocketBase native mailer (`app.NewMailClient`), SMTP migrated from legacy settings on startup
 - **i18n**: Spanish/English with browser detection + user preference
 
 ## License

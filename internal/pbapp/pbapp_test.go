@@ -194,6 +194,42 @@ func TestUserMovieHooksSyncStats(t *testing.T) {
 	}
 }
 
+func TestStartupMigratesMailSettingsToPocketBase(t *testing.T) {
+	dir := t.TempDir()
+	app, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	settingsCol, _ := app.FindCollectionByNameOrId("settings")
+	set := func(key, value string) {
+		rec := core.NewRecord(settingsCol)
+		rec.Set("key", key)
+		rec.Set("value", value)
+		if err := app.Save(rec); err != nil {
+			t.Fatalf("save setting %s: %v", key, err)
+		}
+	}
+	set("smtp_url", "smtps://user:secret@smtp.example.com:465/watchlog@example.com")
+	set("watchlog_url", "https://watch.example.com/")
+	if err := app.ClearBootstrap(); err != nil {
+		t.Fatal(err)
+	}
+
+	app2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer app2.ClearBootstrap()
+	s := app2.Settings()
+	if !s.SMTP.Enabled || s.SMTP.Host != "smtp.example.com" || s.SMTP.Port != 465 ||
+		s.SMTP.Username != "user" || s.SMTP.Password != "secret" || !s.SMTP.TLS {
+		t.Errorf("startup did not migrate SMTP settings: %+v", s.SMTP)
+	}
+	if s.Meta.SenderAddress != "watchlog@example.com" || s.Meta.AppURL != "https://watch.example.com" {
+		t.Errorf("startup did not migrate meta settings: %+v", s.Meta)
+	}
+}
+
 func TestNativeAuthAPIAndCollectionRules(t *testing.T) {
 	app, _ := openTestApp(t)
 	router, err := apis.NewRouter(app)
