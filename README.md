@@ -110,10 +110,11 @@ S3_SECRET=your-secret-key
 S3_FORCE_PATH_STYLE=false
 ```
 
-Switching an existing installation to S3: WatchLog migrates its local image cache
-(`<datadir>/storage/cache/images` and legacy `<datadir>/cache/images`) to S3 on startup.
-PocketBase does not migrate arbitrary collection files between local storage and S3; the image cache
-is disposable and regenerated on demand if needed.
+See [docs/storage.md](docs/storage.md) for the full S3 variable reference, AWS/MinIO examples,
+Docker usage and migration behaviour. In short: WatchLog migrates its local image cache
+(`<datadir>/storage/cache/images` and legacy `<datadir>/cache/images`) to S3 on startup;
+PocketBase does not migrate arbitrary collection files between local storage and S3, and the image
+cache is disposable and regenerated on demand if needed.
 
 ### Getting a TMDB API Key
 

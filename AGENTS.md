@@ -101,6 +101,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 | [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
 | [docs/testing.md](docs/testing.md) | Test suites, commands and current coverage |
 | [docs/admin.md](docs/admin.md) | Separate PocketBase admin port, route guard, Docker exposure |
+| [docs/storage.md](docs/storage.md) | File storage: local vs S3 env vars, migration, admin UI |
 | [docs/MCP.md](docs/MCP.md) | MCP server, tools, API key auth, agent configuration |
 | [docs/CLI.md](docs/CLI.md) | watchdog admin CLI documentation |
 

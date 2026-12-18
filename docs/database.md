@@ -74,7 +74,8 @@ Keys are stored under `cache/images/<size>/<file>`.
   skips symlinks and files >10MB). Imported or already-present legacy files are removed and empty
   legacy directories are pruned; failed/skipped files remain for retry/inspection.
 - S3 can be configured **before first start** with `S3_ENABLED=true` plus `S3_BUCKET`, `S3_REGION`,
-  `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET` and optional `S3_FORCE_PATH_STYLE` (see README).
+  `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET` and optional `S3_FORCE_PATH_STYLE`
+  (see [docs/storage.md](storage.md) for the full reference and examples).
   `pbapp.ApplyS3Env` writes PocketBase's native S3 settings right after bootstrap and before the
   image cache/filesystem is created; invalid config aborts startup. Unset `S3_ENABLED` leaves the
   settings stored in PocketBase unchanged; `false` disables S3.
