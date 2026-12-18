@@ -40,7 +40,7 @@ displaying the `smtp_url` setting; the legacy direct `mail.Send` is no longer us
 
 ## PocketBase admin
 
-SMTP settings are also visible/editable in the PocketBase dashboard at `/_/` → Settings → Mail settings.
+SMTP settings are also visible/editable in the PocketBase dashboard at `/_/` on the separate admin port (default `:8091`, see [docs/admin.md](admin.md)) → Settings → Mail settings.
 
 ## Tests
 

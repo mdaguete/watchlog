@@ -36,7 +36,7 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 - **Native view collections** (`internal/pbmigrations/views.go`, `views_extra.go`): `dashboard_stats`, `timeline_items` and `upcoming_items` expose aggregates/timeline/upcoming directly to the SPA via the PB SDK; the old JSON endpoints remain as fallbacks/tests.
 - **Auth settings sync** (`internal/auth/pbconfig.go`): `auth_password` → `users.PasswordAuth.Enabled`; `auth_registration` → `users.CreateRule` (public vs superuser-only), synced on startup and when admin settings change.
 - **Password reset template** (`internal/pbmigrations/native_auth.go`): PocketBase reset email links to `{APP_URL}/#/reset-password?token={TOKEN}` in the SPA.
-- The PocketBase admin dashboard is served at `/_/`. MCP (`/mcp`) is registered as a native PocketBase router route; the remaining JSON API/SPA routes are mounted on the PocketBase router catch-all.
+- The PocketBase admin dashboard (`/_/`) and admin-only APIs are served on the separate optional admin listener (`-admin-addr` / `ADMIN_ADDR`, default `:8091`) and blocked on the public port; see [docs/admin.md](admin.md). MCP (`/mcp`) is registered as a native PocketBase router route; the remaining JSON API/SPA routes are mounted on the PocketBase router catch-all.
 
 ## Migrations
 

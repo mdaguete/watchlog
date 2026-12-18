@@ -21,7 +21,7 @@ WatchLog is a self-hosted replacement for TVTime. Multi-user TV show and movie t
                         └──────────────┘
 ```
 
-- **Go monolith**: single binary (HTTP server + API + frontend), embedded PocketBase v0.43+ (Go framework) for collections, auth, REST API, admin UI (`/_/`) and cron
+- **Go monolith**: single binary (HTTP server + API + frontend), embedded PocketBase v0.43+ (Go framework) for collections, auth, REST API, admin UI (`/_/` on separate `-admin-addr` port) and cron
 - **Database**: PocketBase `data.db` (SQLite WAL, pure Go driver, no CGO). Domain collections are defined by PocketBase Go migrations in `internal/pbmigrations`; numeric string record IDs preserve the legacy int64 IDs
 - **Legacy data**: `watchlog.db` is auto-imported into PocketBase collections on first start (`internal/db/legacy.go`)
 - **Frontend**: SPA in `web/spa/` using the PocketBase JS SDK (vendored) + Tailwind CDN, hash router, no build step. Legacy HTMX templates and page handlers have been removed.
@@ -100,6 +100,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 | [docs/tmdb.md](docs/tmdb.md) | API client, fetch/refresh operations, episode details, search, worker |
 | [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
 | [docs/testing.md](docs/testing.md) | Test suites, commands and current coverage |
+| [docs/admin.md](docs/admin.md) | Separate PocketBase admin port, route guard, Docker exposure |
 | [docs/MCP.md](docs/MCP.md) | MCP server, tools, API key auth, agent configuration |
 | [docs/CLI.md](docs/CLI.md) | watchdog admin CLI documentation |
 

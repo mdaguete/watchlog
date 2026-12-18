@@ -46,7 +46,7 @@ watchdog --datadir /data user-delete <username>
 ### PocketBase
 
 ```bash
-# Create a PocketBase dashboard superuser (for /_/ admin UI)
+# Create a PocketBase dashboard superuser (for the separate admin UI, default :8091)
 watchdog --datadir /data superuser-create admin@example.com <password>
 
 # Import a legacy watchlog.db manually (normally automatic on startup)

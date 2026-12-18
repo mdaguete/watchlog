@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/ui"
 	"github.com/joho/godotenv"
 
 	"github.com/mdaguete/watchlog/internal/auth"
@@ -21,6 +23,7 @@ import (
 	"github.com/mdaguete/watchlog/internal/handlers"
 	mcpserver "github.com/mdaguete/watchlog/internal/mcp"
 	"github.com/mdaguete/watchlog/internal/pbapp"
+	"github.com/mdaguete/watchlog/internal/routeguard"
 	"github.com/mdaguete/watchlog/internal/tmdb"
 	"github.com/mdaguete/watchlog/internal/worker"
 )
@@ -75,14 +78,27 @@ func (lw *loggingResponseWriter) Flush() {
 }
 
 func main() {
-	addr := flag.String("addr", ":8080", "HTTP listen address")
+	// Load .env if present (before flags so ADMIN_ADDR can come from .env).
+	godotenv.Load()
+	defaultAdminAddr := os.Getenv("ADMIN_ADDR")
+	if defaultAdminAddr == "" {
+		defaultAdminAddr = ":8091"
+	}
+	addr := flag.String("addr", ":8080", "Public HTTP listen address")
+	adminAddr := flag.String("admin-addr", defaultAdminAddr, "PocketBase admin listen address (empty disables the admin server)")
 	dataDir := flag.String("datadir", ".", "Data directory (database, cache, tmp)")
 	flag.Parse()
 
-	// Load .env if present
-	godotenv.Load()
+	if *adminAddr != "" && *adminAddr == *addr {
+		log.Fatalf("admin-addr (%s) must differ from the public addr (%s)", *adminAddr, *addr)
+	}
 
 	log.Printf("WatchLog starting on %s", *addr)
+	if *adminAddr != "" {
+		log.Printf("PocketBase admin server: %s", *adminAddr)
+	} else {
+		log.Printf("PocketBase admin server disabled")
+	}
 	log.Printf("Data directory: %s", *dataDir)
 
 	// Ensure data directory exists
@@ -274,8 +290,19 @@ func main() {
 	mcpSrv := mcpserver.New(database, tmdbClient)
 
 	// Mount the existing app routes on PocketBase's router. Specific
-	// PocketBase routes (/api/collections/..., /_/ admin UI, ...) take precedence.
+	// PocketBase routes (/api/collections/..., /api/files, ...) take precedence.
+	// Admin UI and admin-only PocketBase APIs are blocked on the public port and
+	// served only by the optional separate admin listener.
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		// The default PB installer link points to /_/ on the public port (blocked
+		// here); create the first superuser with watchdog or on the admin port.
+		se.InstallerFunc = nil
+		se.Router.BindFunc(func(e *core.RequestEvent) error {
+			if routeguard.IsAdminPath(e.Request.URL.Path) {
+				return e.NotFoundError("Not found", nil)
+			}
+			return e.Next()
+		})
 		se.Router.Any("/mcp", apis.WrapStdHandler(mcpSrv.Handler())).
 			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
 		handler := securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database)))
@@ -284,7 +311,44 @@ func main() {
 		return se.Next()
 	})
 
-	log.Printf("Listening on %s (PocketBase admin UI: /_)", *addr)
+	// Optional PocketBase admin listener (separate port; not exposed on the
+	// public port). Only PocketBase admin UI/API is served here.
+	var adminSrv *http.Server
+	if strings.TrimSpace(*adminAddr) != "" {
+		adminRouter, err := apis.NewRouter(app)
+		if err != nil {
+			log.Fatalf("Failed to initialize PocketBase admin router: %v", err)
+		}
+		if ui.DistDirFS != nil {
+			adminRouter.GET("/_/{path...}", apis.Static(ui.DistDirFS, false))
+			adminRouter.GET("/_", func(e *core.RequestEvent) error {
+				return e.Redirect(http.StatusFound, "/_/")
+			})
+		}
+		adminMux, err := adminRouter.BuildMux()
+		if err != nil {
+			log.Fatalf("Failed to build PocketBase admin router: %v", err)
+		}
+		adminSrv = &http.Server{
+			Addr:              *adminAddr,
+			Handler:           adminMux,
+			ReadTimeout:       5 * time.Minute,
+			WriteTimeout:      5 * time.Minute,
+			ReadHeaderTimeout: time.Minute,
+		}
+		go func() {
+			log.Printf("PocketBase admin UI listening on %s/_/", *adminAddr)
+			if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("PocketBase admin server error: %v", err)
+			}
+		}()
+	}
+
+	if strings.TrimSpace(*adminAddr) != "" {
+		log.Printf("Listening on %s (PocketBase admin UI: %s/_)", *addr, *adminAddr)
+	} else {
+		log.Printf("Listening on %s (PocketBase admin UI disabled)", *addr)
+	}
 
 	// Graceful shutdown via PocketBase's terminate hook.
 	go func() {
@@ -292,6 +356,11 @@ func main() {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		log.Println("Shutting down...")
+		if adminSrv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = adminSrv.Shutdown(ctx)
+			cancel()
+		}
 		ev := &core.TerminateEvent{App: app}
 		_ = app.OnTerminate().Trigger(ev, func(e *core.TerminateEvent) error {
 			return e.App.ClearBootstrap()

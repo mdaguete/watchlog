@@ -44,7 +44,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.vendor="mdaguete"
 
 # Configuration
-EXPOSE 8080
+EXPOSE 8080 8091
 ENV TMDB_API_KEY=""
 
 # Data volume for SQLite database

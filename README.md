@@ -50,7 +50,7 @@ docker run -d \
 
 The PocketBase database is automatically created at `/data/data.db` on first run. If a legacy `/data/watchlog.db` exists, it is imported automatically into PocketBase collections on startup.
 
-The PocketBase admin dashboard is available at `/_/`. Create a superuser with `watchdog --datadir /data superuser-create <email> <password>` (or via the one-time installer link printed on first start).
+The PocketBase admin dashboard is served on a **separate optional port** (`-admin-addr`, default `:8091`) and is blocked on the public port. Publish it only if needed (`-p 8091:8091` in Docker), or use an SSH tunnel. Create a superuser with `watchdog --datadir /data superuser-create <email> <password>`. See [docs/admin.md](docs/admin.md).
 
 ### With Make (development)
 

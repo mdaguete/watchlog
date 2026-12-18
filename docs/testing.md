@@ -20,7 +20,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 
 ## Current coverage
 
-**Total: 98.0% of statements** (all internal packages >= 95%).
+**Total: 98.1% of statements** (all internal packages >= 95%).
 
 | Package | Coverage |
 |---------|----------|
@@ -37,6 +37,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 | `internal/tmdb` | 99.3% |
 | `internal/i18n` | 100.0% |
 | `internal/ratelimit` | 95.2% |
+| `internal/routeguard` | 100.0% |
 
 ## Test suites
 
@@ -58,7 +59,9 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
   refresher lifecycle, error branches.
 - `internal/mcp/*_test.go`: helper functions, server construction, tool handlers with scopes and a
   fake TMDB server, error paths.
-- `internal/cache/cache_test.go`: local path/exists/download/cache-all and error branches.
+- `internal/cache/cache_test.go`: PocketBase filesystem cache (Ensure/Exists/CacheAll/Handler), on-demand
+  serving, legacy local cache import, and error branches.
+- `internal/routeguard/routeguard_test.go`: admin path classification (blocked vs allowed routes).
 - `internal/auth/*_test.go`: password hashing, token store, cookies, token generation, error paths.
 - `internal/i18n/*_test.go`, `internal/ratelimit/*_test.go`.
 - `web/spa/app.js`: validated with `bun build`.
