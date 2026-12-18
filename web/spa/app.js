@@ -614,6 +614,7 @@ async function renderInvite() {
 }
 
 async function renderRoute() {
+    stopCWObserver();
     if (!state.status || !state.status.setup_complete) {
         renderSetup(1);
         return;
@@ -704,11 +705,43 @@ async function getDashboardStats() {
     }
 }
 
+let cwObserver = null;
+let cwHasMore = false;
+let cwLoading = false;
+let cwSeen = new Set();
+
+function stopCWObserver() {
+    if (cwObserver) {
+        cwObserver.disconnect();
+        cwObserver = null;
+    }
+    cwHasMore = false;
+    cwLoading = false;
+}
+
+function setupCWObserver() {
+    if (cwObserver) {
+        cwObserver.disconnect();
+        cwObserver = null;
+    }
+    const sentinel = document.getElementById('cw-sentinel');
+    if (!sentinel || !cwHasMore) return;
+    cwObserver = new IntersectionObserver((entries) => {
+        if (entries.some(e => e.isIntersecting)) {
+            window.wl.loadMoreCW(state.dashPage + 1);
+        }
+    }, { rootMargin: '400px 0px' });
+    cwObserver.observe(sentinel);
+}
+
 async function renderDashboard(page = 1) {
+    stopCWObserver();
     state.dashPage = page;
     const [data, stats] = await Promise.all([api(`/api/continue-watching/json?page=${page}`), getDashboardStats()]);
     const ns = data.new_seasons || [];
     const items = data.items || [];
+    cwSeen = new Set(items.map(item => String(item.show_id)));
+    cwHasMore = !!data.has_more;
     let html = '';
     if (ns.length) {
         html += `<section class="mb-10"><h2 class="text-xs uppercase tracking-widest text-wl-gray mb-4">${esc(t('new_seasons'))}</h2>
@@ -728,10 +761,11 @@ async function renderDashboard(page = 1) {
         </div>
         <h2 class="text-xs uppercase tracking-widest text-wl-gray mb-6">${esc(t('continue_watching'))}</h2>
         <div id="cw-list" class="space-y-6">${items.map(cwItemHtml).join('')}</div>
-        ${data.has_more ? `<div class="mt-6 text-center"><button onclick="window.wl.loadMoreCW(${page + 1})" class="px-4 py-2 text-xs uppercase tracking-widest border border-wl-border hover:border-black">${esc(t('load_more'))}</button></div>` : ''}
+        ${cwHasMore ? `<div id="cw-sentinel" class="py-6 text-center text-xs uppercase tracking-widest text-wl-gray"></div>` : ''}
         ${items.length === 0 ? `<p class="text-sm text-wl-gray">${esc(t('no_activity'))}</p>` : ''}
     </section>`;
     setPage(html);
+    setupCWObserver();
 }
 
 // ---------------- Shows ----------------
@@ -1419,12 +1453,35 @@ window.wl = {
         renderAuth();
     },
     async loadMoreCW(page) {
+        if (cwLoading || !cwHasMore) return;
+        cwLoading = true;
+        const sentinel = document.getElementById('cw-sentinel');
+        if (sentinel) sentinel.textContent = t('loading');
+        let ok = false;
         try {
             const data = await api(`/api/continue-watching/json?page=${page}`);
             const list = document.getElementById('cw-list');
-            if (list) list.insertAdjacentHTML('beforeend', (data.items || []).map(cwItemHtml).join(''));
+            const items = (data.items || []).filter(item => !cwSeen.has(String(item.show_id)));
+            items.forEach(item => cwSeen.add(String(item.show_id)));
+            if (list && items.length) list.insertAdjacentHTML('beforeend', items.map(cwItemHtml).join(''));
             state.dashPage = page;
-        } catch (err) { toast(err.message); }
+            cwHasMore = !!data.has_more;
+            ok = true;
+            if (sentinel) sentinel.textContent = '';
+            if (!cwHasMore) {
+                if (cwObserver) {
+                    cwObserver.disconnect();
+                    cwObserver = null;
+                }
+                if (sentinel) sentinel.remove();
+            }
+        } catch (err) {
+            toast(err.message);
+            if (sentinel) sentinel.textContent = '';
+        } finally {
+            cwLoading = false;
+            if (ok && cwHasMore) setupCWObserver();
+        }
     },
     async markEpisode(showId, season, episode, btn) {
         if (btn) btn.disabled = true;
