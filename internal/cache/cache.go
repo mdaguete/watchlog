@@ -198,7 +198,12 @@ func (c *ImageCache) CacheAll(urls []string) int {
 // ImportLegacyDir copies images from the legacy local disk cache directory
 // (<datadir>/cache/images) into PocketBase's filesystem. Existing files in
 // PocketBase storage are skipped, so the import is idempotent and safe on every
-// startup. The legacy directory is left untouched.
+// startup.
+//
+// Files that were imported or already exist in PocketBase storage are removed
+// from the legacy directory, and empty legacy directories are pruned. Failed,
+// unreadable, oversized or non-regular files are left in place so they can be
+// inspected or retried on the next startup.
 func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 	if c == nil || c.fsys == nil {
 		return 0, errors.New("PocketBase filesystem is nil")
@@ -218,6 +223,7 @@ func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 	}
 
 	imported := 0
+	var removeFiles []string
 	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -232,6 +238,7 @@ func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 		rel = filepath.ToSlash(rel)
 		key := c.prefix + "/" + rel
 		if ok, err := c.fsys.Exists(key); err == nil && ok {
+			removeFiles = append(removeFiles, p)
 			return nil
 		}
 		if fi, err := d.Info(); err == nil && fi.Size() > 10<<20 {
@@ -248,10 +255,32 @@ func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 			return nil
 		}
 		imported++
+		removeFiles = append(removeFiles, p)
 		return nil
 	})
+	for _, p := range removeFiles {
+		if err := os.Remove(p); err != nil {
+			log.Printf("Cache: failed to remove legacy file %s: %v", p, err)
+		}
+	}
+	pruneEmptyDirs(dir)
 	if walkErr != nil {
 		return imported, walkErr
 	}
 	return imported, nil
+}
+
+// pruneEmptyDirs removes empty directories under root, including root itself,
+// walking bottom-up so nested empty directories are pruned too.
+func pruneEmptyDirs(root string) {
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
 }

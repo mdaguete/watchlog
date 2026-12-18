@@ -225,16 +225,61 @@ func TestImportLegacyDir(t *testing.T) {
 	if c.Exists("https://image.tmdb.org/t/p/w342/huge.jpg") || c.Exists("https://image.tmdb.org/t/p/w342/link.jpg") {
 		t.Error("oversized/symlink files should be skipped")
 	}
+	// Imported file is removed; skipped files remain.
+	if _, err := os.Stat(legacy + "/w342/poster.jpg"); !os.IsNotExist(err) {
+		t.Errorf("imported legacy file should be removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(legacy + "/w342/huge.jpg"); err != nil {
+		t.Errorf("skipped oversized file should remain: %v", err)
+	}
 	// Second run is idempotent.
 	if n, err := c.ImportLegacyDir(legacy); err != nil || n != 0 {
 		t.Errorf("second import = %d, %v", n, err)
 	}
 
-	// Upload failures are skipped without aborting the import.
+	// A directory with only importable files is removed completely.
+	cleanLegacy := t.TempDir()
+	if err := os.MkdirAll(cleanLegacy+"/w185", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanLegacy+"/w185/avatar.jpg", []byte("avatar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.ImportLegacyDir(cleanLegacy); err != nil || n != 1 {
+		t.Fatalf("clean import = %d, %v", n, err)
+	}
+	if _, err := os.Stat(cleanLegacy); !os.IsNotExist(err) {
+		t.Errorf("empty legacy dir should be removed, stat err = %v", err)
+	}
+
+	// Files already present in PocketBase storage are not re-imported but are
+	// removed from the legacy directory.
+	alreadyLegacy := t.TempDir()
+	if err := os.MkdirAll(alreadyLegacy+"/w185", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alreadyLegacy+"/w185/avatar.jpg", []byte("avatar"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.ImportLegacyDir(alreadyLegacy); err != nil || n != 0 {
+		t.Errorf("already-present import = %d, %v", n, err)
+	}
+	if _, err := os.Stat(alreadyLegacy); !os.IsNotExist(err) {
+		t.Errorf("already-present legacy dir should be removed, stat err = %v", err)
+	}
+
+	// Upload failures leave the file in place for a later retry.
+	failedLegacy := t.TempDir()
+	if err := os.WriteFile(failedLegacy+"/retry.jpg", []byte("retry"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	closed := newTestCache(t)
 	closed.Close()
-	if n, err := closed.ImportLegacyDir(legacy); err != nil || n != 0 {
+	if n, err := closed.ImportLegacyDir(failedLegacy); err != nil || n != 0 {
 		t.Errorf("closed filesystem import = %d, %v", n, err)
+	}
+	if _, err := os.Stat(failedLegacy + "/retry.jpg"); err != nil {
+		t.Errorf("failed upload should keep legacy file: %v", err)
 	}
 
 	if os.Geteuid() != 0 {
@@ -255,6 +300,25 @@ func TestImportLegacyDir(t *testing.T) {
 		defer os.Chmod(legacy3+"/blocked", 0755)
 		if _, err := c.ImportLegacyDir(legacy3); err == nil {
 			t.Error("expected walk error for unreadable directory")
+		}
+
+		// Removal failure is logged and does not abort the import.
+		roLegacy := t.TempDir()
+		if err := os.MkdirAll(roLegacy+"/ro", 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(roLegacy+"/ro/img.jpg", []byte("img"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roLegacy+"/ro", 0555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(roLegacy+"/ro", 0755)
+		if n, err := c.ImportLegacyDir(roLegacy); err != nil || n != 1 {
+			t.Errorf("read-only dir import = %d, %v", n, err)
+		}
+		if _, err := os.Stat(roLegacy + "/ro/img.jpg"); err != nil {
+			t.Errorf("file should remain when removal fails: %v", err)
 		}
 	}
 }

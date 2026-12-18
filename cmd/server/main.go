@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -77,42 +78,80 @@ func (lw *loggingResponseWriter) Flush() {
 	}
 }
 
-func main() {
-	// Load .env if present (before flags so ADMIN_ADDR can come from .env).
-	godotenv.Load()
-	defaultAdminAddr := os.Getenv("ADMIN_ADDR")
+// config holds the command-line/environment configuration for the server.
+type config struct {
+	addr      string
+	adminAddr string
+	dataDir   string
+}
+
+// parseConfig parses server flags, using ADMIN_ADDR from the environment as
+// the default for -admin-addr.
+func parseConfig(args []string, getenv func(string) string) (config, error) {
+	defaultAdminAddr := getenv("ADMIN_ADDR")
 	if defaultAdminAddr == "" {
 		defaultAdminAddr = ":8091"
 	}
-	addr := flag.String("addr", ":8080", "Public HTTP listen address")
-	adminAddr := flag.String("admin-addr", defaultAdminAddr, "PocketBase admin listen address (empty disables the admin server)")
-	dataDir := flag.String("datadir", ".", "Data directory (database, cache, tmp)")
-	flag.Parse()
-
-	if *adminAddr != "" && *adminAddr == *addr {
-		log.Fatalf("admin-addr (%s) must differ from the public addr (%s)", *adminAddr, *addr)
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	addr := fs.String("addr", ":8080", "Public HTTP listen address")
+	adminAddr := fs.String("admin-addr", defaultAdminAddr, "PocketBase admin listen address (empty disables the admin server)")
+	dataDir := fs.String("datadir", ".", "Data directory (database, cache, tmp)")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
 	}
+	if *adminAddr != "" && *adminAddr == *addr {
+		return config{}, fmt.Errorf("admin-addr (%s) must differ from the public addr (%s)", *adminAddr, *addr)
+	}
+	return config{addr: *addr, adminAddr: *adminAddr, dataDir: *dataDir}, nil
+}
 
-	log.Printf("WatchLog starting on %s", *addr)
-	if *adminAddr != "" {
-		log.Printf("PocketBase admin server: %s", *adminAddr)
+// newAdminMux builds the HTTP handler for the separate PocketBase admin
+// listener (admin UI + admin-only PocketBase APIs).
+func newAdminMux(app core.App) (http.Handler, error) {
+	adminRouter, err := apis.NewRouter(app)
+	if err != nil {
+		return nil, err
+	}
+	if ui.DistDirFS != nil {
+		adminRouter.GET("/_/{path...}", apis.Static(ui.DistDirFS, false))
+		adminRouter.GET("/_", func(e *core.RequestEvent) error {
+			return e.Redirect(http.StatusFound, "/_/")
+		})
+	}
+	return adminRouter.BuildMux()
+}
+
+func main() {
+	// Load .env if present (before flags so ADMIN_ADDR can come from .env).
+	godotenv.Load()
+	cfg, err := parseConfig(os.Args[1:], os.Getenv)
+	if err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
+	addr := cfg.addr
+	adminAddr := cfg.adminAddr
+	dataDir := cfg.dataDir
+
+	log.Printf("WatchLog starting on %s", addr)
+	if adminAddr != "" {
+		log.Printf("PocketBase admin server: %s", adminAddr)
 	} else {
 		log.Printf("PocketBase admin server disabled")
 	}
-	log.Printf("Data directory: %s", *dataDir)
+	log.Printf("Data directory: %s", dataDir)
 
 	// Ensure data directory exists
-	os.MkdirAll(*dataDir, 0755)
+	os.MkdirAll(dataDir, 0755)
 
 	// Embedded PocketBase backend (data.db, collections, auth, router, admin).
-	app := pbapp.New(*dataDir)
+	app := pbapp.New(dataDir)
 	if err := pbapp.Bootstrap(app); err != nil {
 		log.Fatalf("Failed to initialize PocketBase: %v", err)
 	}
-	database := db.NewWithApp(app, filepath.Join(*dataDir, "data.db"))
+	database := db.NewWithApp(app, filepath.Join(dataDir, "data.db"))
 
 	// Auto-import a legacy watchlog.db database on first start.
-	if migrated, err := database.MigrateLegacy(filepath.Join(*dataDir, "watchlog.db")); err != nil {
+	if migrated, err := database.MigrateLegacy(filepath.Join(dataDir, "watchlog.db")); err != nil {
 		log.Fatalf("Failed to migrate legacy database: %v", err)
 	} else if migrated {
 		log.Println("Legacy watchlog.db imported into PocketBase collections")
@@ -211,7 +250,7 @@ func main() {
 		log.Printf("Warning: image cache disabled: %v", err)
 	} else {
 		defer imgCache.Close()
-		legacyCacheDir := filepath.Join(*dataDir, "cache", "images")
+		legacyCacheDir := filepath.Join(dataDir, "cache", "images")
 		if n, err := imgCache.ImportLegacyDir(legacyCacheDir); err != nil {
 			log.Printf("Warning: legacy image cache import failed: %v", err)
 		} else if n > 0 {
@@ -219,7 +258,7 @@ func main() {
 		}
 	}
 
-	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), *dataDir)
+	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), dataDir)
 
 	mux := http.NewServeMux()
 
@@ -314,40 +353,30 @@ func main() {
 	// Optional PocketBase admin listener (separate port; not exposed on the
 	// public port). Only PocketBase admin UI/API is served here.
 	var adminSrv *http.Server
-	if strings.TrimSpace(*adminAddr) != "" {
-		adminRouter, err := apis.NewRouter(app)
-		if err != nil {
-			log.Fatalf("Failed to initialize PocketBase admin router: %v", err)
-		}
-		if ui.DistDirFS != nil {
-			adminRouter.GET("/_/{path...}", apis.Static(ui.DistDirFS, false))
-			adminRouter.GET("/_", func(e *core.RequestEvent) error {
-				return e.Redirect(http.StatusFound, "/_/")
-			})
-		}
-		adminMux, err := adminRouter.BuildMux()
+	if strings.TrimSpace(adminAddr) != "" {
+		adminMux, err := newAdminMux(app)
 		if err != nil {
 			log.Fatalf("Failed to build PocketBase admin router: %v", err)
 		}
 		adminSrv = &http.Server{
-			Addr:              *adminAddr,
+			Addr:              adminAddr,
 			Handler:           adminMux,
 			ReadTimeout:       5 * time.Minute,
 			WriteTimeout:      5 * time.Minute,
 			ReadHeaderTimeout: time.Minute,
 		}
 		go func() {
-			log.Printf("PocketBase admin UI listening on %s/_/", *adminAddr)
+			log.Printf("PocketBase admin UI listening on %s/_/", adminAddr)
 			if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Printf("PocketBase admin server error: %v", err)
 			}
 		}()
 	}
 
-	if strings.TrimSpace(*adminAddr) != "" {
-		log.Printf("Listening on %s (PocketBase admin UI: %s/_)", *addr, *adminAddr)
+	if strings.TrimSpace(adminAddr) != "" {
+		log.Printf("Listening on %s (PocketBase admin UI: %s/_)", addr, adminAddr)
 	} else {
-		log.Printf("Listening on %s (PocketBase admin UI disabled)", *addr)
+		log.Printf("Listening on %s (PocketBase admin UI disabled)", addr)
 	}
 
 	// Graceful shutdown via PocketBase's terminate hook.
@@ -368,7 +397,7 @@ func main() {
 	}()
 
 	if err := apis.Serve(app, apis.ServeConfig{
-		HttpAddr:        *addr,
+		HttpAddr:        addr,
 		ShowStartBanner: false,
 		AllowedOrigins:  []string{"*"},
 	}); err != nil && err != http.ErrServerClosed {

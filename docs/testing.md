@@ -26,7 +26,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 |---------|----------|
 | `internal/handlers` | 98.4% |
 | `internal/db` | 98.7% |
-| `internal/cache` | 99.2% |
+| `internal/cache` | 99.3% |
 | `internal/importer` | 95.8% |
 | `internal/mcp` | 99.3% |
 | `internal/mail` | 99.3% |
@@ -60,7 +60,9 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 - `internal/mcp/*_test.go`: helper functions, server construction, tool handlers with scopes and a
   fake TMDB server, error paths.
 - `internal/cache/cache_test.go`: PocketBase filesystem cache (Ensure/Exists/CacheAll/Handler), on-demand
-  serving, legacy local cache import, and error branches.
+  serving, legacy local cache import + cleanup, and error branches.
+- `cmd/server/main_test.go`: server config flags/env (`-addr`, `-admin-addr`, `ADMIN_ADDR`, `-datadir`)
+  and the separate PocketBase admin listener mux (`/_/`, `/_`, admin API, health).
 - `internal/routeguard/routeguard_test.go`: admin path classification (blocked vs allowed routes).
 - `internal/auth/*_test.go`: password hashing, token store, cookies, token generation, error paths.
 - `internal/i18n/*_test.go`, `internal/ratelimit/*_test.go`.

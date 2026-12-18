@@ -71,7 +71,8 @@ Keys are stored under `cache/images/<size>/<file>`.
 - `/static/cache/images/` is served with `filesystem.System.Serve` (Range/cache headers, MIME handling).
 - On startup, existing files from the legacy local `<datadir>/cache/images` directory are copied
   into PocketBase filesystem (`cache/images/...`) by `ImageCache.ImportLegacyDir` (idempotent,
-  skips existing keys, symlinks and files >10MB; the legacy directory is left untouched).
+  skips symlinks and files >10MB). Imported or already-present legacy files are removed and empty
+  legacy directories are pruned; failed/skipped files remain for retry/inspection.
 - The cache is disposable/regenerable.
 
 ## Backup
