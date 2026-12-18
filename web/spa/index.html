@@ -34,6 +34,15 @@
         }
     </script>
     <link rel="stylesheet" href="/spa/styles.css">
+    <script>
+        (function () {
+            const theme = localStorage.getItem('wl_theme') || 'system';
+            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            const dark = theme === 'dark' || ((theme === 'system' || theme === 'ios') && prefersDark);
+            document.documentElement.classList.toggle('dark', dark);
+            document.documentElement.classList.toggle('theme-ios', theme === 'ios');
+        })();
+    </script>
 </head>
 <body class="h-full bg-white dark:bg-wl-black text-wl-black dark:text-wl-light">
     <div id="app" class="min-h-full">

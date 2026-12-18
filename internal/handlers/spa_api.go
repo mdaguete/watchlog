@@ -296,7 +296,7 @@ func (h *Handler) APIMeSave(w http.ResponseWriter, r *http.Request) {
 	if req.Lang == "es" || req.Lang == "en" {
 		h.DB.SetUserLang(userID, req.Lang)
 	}
-	if req.Theme == "light" || req.Theme == "dark" || req.Theme == "system" {
+	if req.Theme == "light" || req.Theme == "dark" || req.Theme == "system" || req.Theme == "ios" {
 		h.DB.SetUserTheme(userID, req.Theme)
 	}
 	if region := strings.ToUpper(strings.TrimSpace(req.Region)); len(region) == 2 {

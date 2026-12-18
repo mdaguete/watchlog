@@ -21,7 +21,7 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 - **Instant search** — search your library with the SPA
 - **i18n** — Spanish and English, auto-detected or user-selected
 - **Multi-user** — each user has their own library and preferences
-- **Dark mode** — system, light, or dark theme per user
+- **Themes** — system, light, dark, or native iOS look per user
 - **MCP server** — AI agent integration with 14 tools and API key auth
 - **Email notifications** — styled HTML emails for magic links and password reset
 - **PWA** — installable on iOS and Android, works like a native app

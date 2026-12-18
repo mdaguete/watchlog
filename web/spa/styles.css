@@ -36,3 +36,214 @@ body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast { position: fixed; bottom: 1rem; right: 1rem; z-index: 100; padding: .75rem 1rem; background: #000; color: #fff; font-size: .7rem; letter-spacing: .15em; text-transform: uppercase; }
 .dark .toast { background: #f5f5f5; color: #111; }
+
+/* --------------------------------------------------------------------------
+   iOS native theme (Settings → Theme → iOS)
+   Native iOS grouped background, SF typography, frosted navigation bar,
+   inset grouped cards, blue accent, rounded controls and safe areas.
+   Follows the system light/dark appearance.
+   -------------------------------------------------------------------------- */
+.theme-ios {
+    --ios-bg: #f2f2f7;
+    --ios-card: #ffffff;
+    --ios-fill: rgba(118, 118, 128, 0.12);
+    --ios-separator: rgba(60, 60, 67, 0.29);
+    --ios-label: #000000;
+    --ios-secondary: rgba(60, 60, 67, 0.6);
+    --ios-accent: #007aff;
+    --ios-accent-press: #0062cc;
+    --ios-nav: rgba(249, 249, 249, 0.82);
+    --ios-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.theme-ios.dark {
+    --ios-bg: #000000;
+    --ios-card: #1c1c1e;
+    --ios-fill: rgba(118, 118, 128, 0.24);
+    --ios-separator: rgba(84, 84, 88, 0.65);
+    --ios-label: #ffffff;
+    --ios-secondary: rgba(235, 235, 245, 0.6);
+    --ios-accent: #0a84ff;
+    --ios-accent-press: #409cff;
+    --ios-nav: rgba(22, 22, 24, 0.82);
+    --ios-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+html.theme-ios,
+html.theme-ios body {
+    background: var(--ios-bg) !important;
+    color: var(--ios-label) !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+}
+.theme-ios .font-serif,
+.theme-ios h1,
+.theme-ios h2,
+.theme-ios h3 {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.theme-ios header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--ios-nav) !important;
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 0.5px solid var(--ios-separator) !important;
+    padding-top: env(safe-area-inset-top);
+}
+.theme-ios header .h-16,
+.theme-ios header .sm\:h-20 {
+    height: 48px !important;
+}
+.theme-ios header a[href="#/"] {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-transform: none;
+}
+.theme-ios .nav-link {
+    color: var(--ios-accent) !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 500;
+}
+.theme-ios .nav-link::after { display: none; }
+.theme-ios main {
+    background: var(--ios-bg);
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom));
+}
+.theme-ios main .border,
+.theme-ios main .border-b {
+    border-color: var(--ios-separator) !important;
+}
+.theme-ios main .border {
+    background: var(--ios-card) !important;
+    border-radius: 16px !important;
+    box-shadow: var(--ios-shadow);
+}
+.theme-ios .bg-white { background-color: var(--ios-card) !important; }
+.theme-ios .bg-wl-light { background-color: var(--ios-fill) !important; }
+.theme-ios .bg-black {
+    background-color: var(--ios-accent) !important;
+    border-color: var(--ios-accent) !important;
+    color: #ffffff !important;
+}
+.theme-ios .text-black,
+.theme-ios .text-wl-black { color: var(--ios-label) !important; }
+.theme-ios .text-wl-dark { color: var(--ios-label) !important; }
+.theme-ios .text-wl-gray { color: var(--ios-secondary) !important; }
+.theme-ios .border-wl-border { border-color: var(--ios-separator) !important; }
+.theme-ios .border-black { border-color: var(--ios-accent) !important; }
+.theme-ios .hover\:bg-black:hover {
+    background-color: var(--ios-accent-press) !important;
+    color: #ffffff !important;
+}
+.theme-ios .hover\:text-black:hover { color: var(--ios-accent) !important; }
+.theme-ios .hover\:border-black:hover { border-color: var(--ios-accent) !important; }
+.theme-ios .border-b.border-black { border-color: var(--ios-separator) !important; }
+.theme-ios button {
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-weight: 600;
+    border-radius: 12px !important;
+    font-family: inherit;
+}
+.theme-ios a.px-3,
+.theme-ios a.px-4,
+.theme-ios a.px-5 {
+    border-radius: 12px !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 600;
+}
+.theme-ios input,
+.theme-ios select,
+.theme-ios textarea {
+    background: var(--ios-fill) !important;
+    color: var(--ios-label) !important;
+    border: 0.5px solid var(--ios-separator) !important;
+    border-radius: 10px !important;
+    padding: 0.6rem 0.75rem;
+    font-size: 15px;
+    font-family: inherit;
+}
+.theme-ios input:focus,
+.theme-ios select:focus,
+.theme-ios textarea:focus {
+    outline: 2px solid rgba(0, 122, 255, 0.4);
+    border-color: var(--ios-accent) !important;
+}
+.theme-ios select option {
+    background: var(--ios-card);
+    color: var(--ios-label);
+}
+.theme-ios .aspect-\[2\/3\],
+.theme-ios .aspect-video {
+    border-radius: 12px;
+    overflow: hidden;
+}
+.theme-ios main img { border-radius: 10px; }
+.theme-ios table {
+    background: var(--ios-card);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: var(--ios-shadow);
+}
+.theme-ios td,
+.theme-ios th { border-color: var(--ios-separator) !important; }
+.theme-ios #mnav:not(.hidden) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 60;
+    background: var(--ios-nav) !important;
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-top: 0.5px solid var(--ios-separator) !important;
+    border-radius: 16px 16px 0 0;
+    padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.12);
+}
+.theme-ios #mnav a,
+.theme-ios #mnav button {
+    color: var(--ios-accent) !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 15px;
+    font-weight: 500;
+}
+.theme-ios .toast {
+    background: var(--ios-card);
+    color: var(--ios-label);
+    border: 0.5px solid var(--ios-separator);
+    border-radius: 999px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+.theme-ios.dark .toast {
+    background: #2c2c2e;
+    color: #ffffff;
+}
+.theme-ios.dark .bg-white { background-color: var(--ios-card) !important; }
+.theme-ios.dark .bg-wl-light { background-color: var(--ios-fill) !important; }
+.theme-ios.dark .text-black,
+.theme-ios.dark .text-wl-black { color: var(--ios-label) !important; }
+.theme-ios.dark .text-wl-gray { color: var(--ios-secondary) !important; }
+.theme-ios.dark .border-wl-border { border-color: var(--ios-separator) !important; }
+.theme-ios.dark .bg-black {
+    background-color: var(--ios-accent) !important;
+    color: #ffffff !important;
+}
+.theme-ios.dark .hover\:bg-black:hover {
+    background-color: var(--ios-accent-press) !important;
+    color: #ffffff !important;
+}
