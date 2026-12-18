@@ -148,6 +148,14 @@ func main() {
 	if err := pbapp.Bootstrap(app); err != nil {
 		log.Fatalf("Failed to initialize PocketBase: %v", err)
 	}
+	// Optional S3 file storage configured from environment before any file is
+	// written locally (also works on a fresh installation's first start).
+	if err := pbapp.ApplyS3Env(app, os.Getenv); err != nil {
+		log.Fatalf("Invalid S3 configuration: %v", err)
+	}
+	if app.Settings().S3.Enabled {
+		log.Printf("S3: file storage enabled (bucket=%s, endpoint=%s)", app.Settings().S3.Bucket, app.Settings().S3.Endpoint)
+	}
 	database := db.NewWithApp(app, filepath.Join(dataDir, "data.db"))
 
 	// Auto-import a legacy watchlog.db database on first start.
@@ -260,6 +268,16 @@ func main() {
 			log.Printf("Warning: legacy image cache import failed: %v", err)
 		} else if n > 0 {
 			log.Printf("Cache: imported %d legacy images into PocketBase storage", n)
+		}
+		// When S3 is enabled, also migrate any cached images from a previous
+		// local PocketBase storage directory.
+		if app.Settings().S3.Enabled {
+			localStorageCache := filepath.Join(dataDir, "storage", "cache", "images")
+			if n, err := imgCache.ImportLocalStorageDir(localStorageCache); err != nil {
+				log.Printf("Warning: local image cache migration to S3 failed: %v", err)
+			} else if n > 0 {
+				log.Printf("Cache: migrated %d local images to S3 storage", n)
+			}
 		}
 	}
 

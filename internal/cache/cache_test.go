@@ -323,6 +323,92 @@ func TestImportLegacyDir(t *testing.T) {
 	}
 }
 
+func TestImportLocalStorageDir(t *testing.T) {
+	var nilCache *ImageCache
+	if _, err := nilCache.ImportLocalStorageDir("x"); err == nil {
+		t.Error("expected error for nil cache")
+	}
+	c := newTestCache(t)
+	if n, err := c.ImportLocalStorageDir(""); err != nil || n != 0 {
+		t.Errorf("empty dir = %d, %v", n, err)
+	}
+	if n, err := c.ImportLocalStorageDir(t.TempDir() + "/missing"); err != nil || n != 0 {
+		t.Errorf("missing dir = %d, %v", n, err)
+	}
+	filePath := t.TempDir() + "/file"
+	if err := os.WriteFile(filePath, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.ImportLocalStorageDir(filePath); err != nil || n != 0 {
+		t.Errorf("file path = %d, %v", n, err)
+	}
+
+	src := t.TempDir()
+	if err := os.MkdirAll(src+"/w342", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src+"/w342/poster.jpg", []byte("local-image"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src+"/w342/poster.jpg.attrs", []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Orphan attrs are skipped; symlinks are skipped.
+	if err := os.WriteFile(src+"/w342/orphan.jpg.attrs", []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("poster.jpg", src+"/w342/link.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := c.ImportLocalStorageDir(src)
+	if err != nil || n != 1 {
+		t.Fatalf("ImportLocalStorageDir = %d, %v", n, err)
+	}
+	if !c.Exists("https://image.tmdb.org/t/p/w342/poster.jpg") {
+		t.Error("local storage image not migrated")
+	}
+	if _, err := os.Stat(src + "/w342/poster.jpg"); !os.IsNotExist(err) {
+		t.Errorf("migrated local file should be removed: %v", err)
+	}
+	if _, err := os.Stat(src + "/w342/poster.jpg.attrs"); !os.IsNotExist(err) {
+		t.Errorf("migrated local attrs should be removed: %v", err)
+	}
+	// Already migrated keys are removed locally without re-uploading.
+	src2 := t.TempDir()
+	if err := os.MkdirAll(src2+"/w342", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src2+"/w342/poster.jpg", []byte("local-image"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src2+"/w342/poster.jpg.attrs", []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.ImportLocalStorageDir(src2); err != nil || n != 0 {
+		t.Errorf("existing import = %d, %v", n, err)
+	}
+	if _, err := os.Stat(src2); !os.IsNotExist(err) {
+		t.Errorf("empty local storage dir should be removed: %v", err)
+	}
+
+	// Failed upload leaves the local file and attrs for retry.
+	failed := t.TempDir()
+	if err := os.WriteFile(failed+"/retry.jpg", []byte("retry"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(failed+"/retry.jpg.attrs", []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	closed := newTestCache(t)
+	closed.Close()
+	if n, err := closed.ImportLocalStorageDir(failed); err != nil || n != 0 {
+		t.Errorf("closed filesystem migration = %d, %v", n, err)
+	}
+	if _, err := os.Stat(failed + "/retry.jpg"); err != nil {
+		t.Errorf("failed migration should keep local file: %v", err)
+	}
+}
+
 func TestImageCacheErrorsAndClose(t *testing.T) {
 	if _, err := NewImageCache(nil); err == nil {
 		t.Error("expected error for nil app")

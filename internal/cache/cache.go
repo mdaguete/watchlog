@@ -205,6 +205,20 @@ func (c *ImageCache) CacheAll(urls []string) int {
 // unreadable, oversized or non-regular files are left in place so they can be
 // inspected or retried on the next startup.
 func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
+	return c.importDir(dir, false)
+}
+
+// ImportLocalStorageDir migrates cached images from a local PocketBase storage
+// cache directory (<datadir>/storage/cache/images) into the current filesystem
+// (for example S3 after enabling S3 storage). PocketBase .attrs sidecar files
+// are skipped and removed together with their imported image. Existing keys are
+// skipped; imported files and empty directories are removed from the local
+// directory. Failed files remain for a later retry.
+func (c *ImageCache) ImportLocalStorageDir(dir string) (int, error) {
+	return c.importDir(dir, true)
+}
+
+func (c *ImageCache) importDir(dir string, skipAttrs bool) (int, error) {
 	if c == nil || c.fsys == nil {
 		return 0, errors.New("PocketBase filesystem is nil")
 	}
@@ -234,6 +248,9 @@ func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
+		if skipAttrs && strings.HasSuffix(d.Name(), ".attrs") {
+			return nil
+		}
 		rel, _ := filepath.Rel(dir, p)
 		rel = filepath.ToSlash(rel)
 		key := c.prefix + "/" + rel
@@ -261,6 +278,11 @@ func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
 	for _, p := range removeFiles {
 		if err := os.Remove(p); err != nil {
 			log.Printf("Cache: failed to remove legacy file %s: %v", p, err)
+		}
+		if skipAttrs {
+			if err := os.Remove(p + ".attrs"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("Cache: failed to remove legacy attrs %s: %v", p+".attrs", err)
+			}
 		}
 	}
 	pruneEmptyDirs(dir)

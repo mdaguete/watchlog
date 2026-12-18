@@ -20,18 +20,18 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 
 ## Current coverage
 
-**Total: 98.1% of statements** (all internal packages >= 95%).
+**Total: 98.0% of statements** (all internal packages >= 95%).
 
 | Package | Coverage |
 |---------|----------|
 | `internal/handlers` | 98.4% |
 | `internal/db` | 98.7% |
-| `internal/cache` | 99.3% |
+| `internal/cache` | 98.6% |
 | `internal/importer` | 95.8% |
 | `internal/mcp` | 99.3% |
 | `internal/mail` | 99.3% |
 | `internal/worker` | 97.5% |
-| `internal/pbapp` | 95.3% |
+| `internal/pbapp` | 95.4% |
 | `internal/pbmigrations` | 96.3% |
 | `internal/auth` | 97.1% |
 | `internal/tmdb` | 99.3% |
@@ -44,7 +44,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 - `internal/db/*_test.go`: collections/migrations, legacy `watchlog.db` importer, repository queries,
   settings/auth tokens/magic links/invitations/API keys, shows/movies/episodes/seasons, timeline/calendar,
   import batches, native PocketBase backups, error paths.
-- `internal/pbapp/pbapp_test.go`, `extra_test.go`: collection rules, PB REST auth/registration/blocked hooks,
+- `internal/pbapp/pbapp_test.go`, `extra_test.go`, `s3_test.go`: collection rules, PB REST auth/registration/blocked hooks, S3 env config,
   episode/movie hooks (counters, archive, stats), view collections, native password reset flow,
   startup mail config migration, hook/error branches.
 - `internal/pbmigrations/*_test.go`: migrations create collections/views/rules/template, down
@@ -60,7 +60,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 - `internal/mcp/*_test.go`: helper functions, server construction, tool handlers with scopes and a
   fake TMDB server, error paths.
 - `internal/cache/cache_test.go`: PocketBase filesystem cache (Ensure/Exists/CacheAll/Handler), on-demand
-  serving, legacy local cache import + cleanup, and error branches.
+  serving, legacy local cache import + cleanup, local-storage-to-S3 migration, and error branches.
 - `cmd/server/main_test.go`: server config flags/env (`-addr`, `-admin-addr`, `ADMIN_ADDR`, `-datadir`)
   and the separate PocketBase admin listener mux (`/_/`, `/_`, admin API, health).
 - `internal/routeguard/routeguard_test.go`: admin path classification (blocked vs allowed routes).

@@ -73,6 +73,16 @@ Keys are stored under `cache/images/<size>/<file>`.
   into PocketBase filesystem (`cache/images/...`) by `ImageCache.ImportLegacyDir` (idempotent,
   skips symlinks and files >10MB). Imported or already-present legacy files are removed and empty
   legacy directories are pruned; failed/skipped files remain for retry/inspection.
+- S3 can be configured **before first start** with `S3_ENABLED=true` plus `S3_BUCKET`, `S3_REGION`,
+  `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET` and optional `S3_FORCE_PATH_STYLE` (see README).
+  `pbapp.ApplyS3Env` writes PocketBase's native S3 settings right after bootstrap and before the
+  image cache/filesystem is created; invalid config aborts startup. Unset `S3_ENABLED` leaves the
+  settings stored in PocketBase unchanged; `false` disables S3.
+- When S3 is enabled, `ImageCache.ImportLocalStorageDir` migrates cached images from a previous
+  local PocketBase storage (`<datadir>/storage/cache/images`) to S3 (skips `.attrs`, removes
+  migrated local files and empty directories; failed files remain for retry). PocketBase does not
+  migrate arbitrary collection files between local storage and S3; the image cache is disposable
+  and regenerated on demand.
 - The cache is disposable/regenerable.
 
 ## Backup

@@ -90,6 +90,30 @@ The server automatically loads `.env` on startup (godotenv). All settings are pe
 | `TMDB_API_KEY` | Optional | TMDB API key for metadata |
 | `SMTP_URL` | Optional | SMTP connection for magic links and password recovery |
 | `WATCHLOG_URL` | Optional | Public URL for email links |
+| `S3_ENABLED` | Optional | `true` enables PocketBase S3 file storage at startup; `false` disables it; unset keeps DB settings |
+| `S3_BUCKET` | With S3 | S3 bucket name |
+| `S3_REGION` | With S3 | S3 region |
+| `S3_ENDPOINT` | With S3 | S3 endpoint URL or host |
+| `S3_ACCESS_KEY` | With S3 | S3 access key |
+| `S3_SECRET` | With S3 | S3 secret key |
+| `S3_FORCE_PATH_STYLE` | Optional | `true` enables path-style S3 addressing (MinIO, Ceph, etc.) |
+
+Example S3 configuration (works on the first start, before any local files are written):
+
+```env
+S3_ENABLED=true
+S3_BUCKET=watchlog-files
+S3_REGION=eu-west-1
+S3_ENDPOINT=https://s3.eu-west-1.amazonaws.com
+S3_ACCESS_KEY=your-access-key
+S3_SECRET=your-secret-key
+S3_FORCE_PATH_STYLE=false
+```
+
+Switching an existing installation to S3: WatchLog migrates its local image cache
+(`<datadir>/storage/cache/images` and legacy `<datadir>/cache/images`) to S3 on startup.
+PocketBase does not migrate arbitrary collection files between local storage and S3; the image cache
+is disposable and regenerated on demand if needed.
 
 ### Getting a TMDB API Key
 
