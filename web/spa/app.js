@@ -147,6 +147,8 @@ function go(hash) {
         renderRoute();
     } else {
         window.location.hash = hash;
+        state.route = parseHash();
+        // hashchange event will render the new route.
     }
 }
 
@@ -477,7 +479,6 @@ function renderSetup(step = 1, error = '') {
             applyTheme(state.me.theme);
             startRealtime();
             go('#/');
-            renderRoute();
         } catch (err) { renderSetup(2, err.message); }
     });
 }
@@ -545,7 +546,6 @@ async function renderMagicLogin() {
             applyTheme(state.me.theme);
             startRealtime();
             go('#/');
-            renderRoute();
         } catch (err) {
             app.innerHTML = `<div class="min-h-screen flex items-center justify-center px-4"><div class="w-full max-w-sm text-center">
                 <div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(err.message)}</div>
@@ -607,7 +607,6 @@ async function renderInvite() {
             applyTheme(state.me.theme);
             startRealtime();
             go('#/');
-            renderRoute();
         } catch (err) {
             document.getElementById('inv-msg').innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(err.message)}</div>`;
         }
