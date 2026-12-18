@@ -172,6 +172,93 @@ func TestNewImageCacheWithPocketBaseApp(t *testing.T) {
 	}
 }
 
+func TestImportLegacyDir(t *testing.T) {
+	var nilCache *ImageCache
+	if _, err := nilCache.ImportLegacyDir("x"); err == nil {
+		t.Error("expected error for nil cache")
+	}
+	c := newTestCache(t)
+	if n, err := c.ImportLegacyDir(""); err != nil || n != 0 {
+		t.Errorf("empty dir = %d, %v", n, err)
+	}
+	if n, err := c.ImportLegacyDir(t.TempDir() + "/missing"); err != nil || n != 0 {
+		t.Errorf("missing dir = %d, %v", n, err)
+	}
+	if _, err := c.ImportLegacyDir("bad\x00path"); err == nil {
+		t.Error("expected stat error for invalid path")
+	}
+	filePath := t.TempDir() + "/file"
+	if err := os.WriteFile(filePath, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.ImportLegacyDir(filePath); err != nil || n != 0 {
+		t.Errorf("file path = %d, %v", n, err)
+	}
+
+	legacy := t.TempDir()
+	if err := os.MkdirAll(legacy+"/w342", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy+"/w342/poster.jpg", []byte("legacy-image"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("poster.jpg", legacy+"/w342/link.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	// Oversized file is skipped.
+	f, err := os.Create(legacy + "/w342/huge.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(10<<20 + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	n, err := c.ImportLegacyDir(legacy)
+	if err != nil || n != 1 {
+		t.Fatalf("ImportLegacyDir = %d, %v", n, err)
+	}
+	if !c.Exists("https://image.tmdb.org/t/p/w342/poster.jpg") {
+		t.Error("legacy image not imported into PocketBase filesystem")
+	}
+	if c.Exists("https://image.tmdb.org/t/p/w342/huge.jpg") || c.Exists("https://image.tmdb.org/t/p/w342/link.jpg") {
+		t.Error("oversized/symlink files should be skipped")
+	}
+	// Second run is idempotent.
+	if n, err := c.ImportLegacyDir(legacy); err != nil || n != 0 {
+		t.Errorf("second import = %d, %v", n, err)
+	}
+
+	// Upload failures are skipped without aborting the import.
+	closed := newTestCache(t)
+	closed.Close()
+	if n, err := closed.ImportLegacyDir(legacy); err != nil || n != 0 {
+		t.Errorf("closed filesystem import = %d, %v", n, err)
+	}
+
+	if os.Geteuid() != 0 {
+		// Unreadable file and unreadable directory branches.
+		legacy2 := t.TempDir()
+		if err := os.WriteFile(legacy2+"/secret.jpg", []byte("x"), 0000); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.ImportLegacyDir(legacy2); err != nil || n != 0 {
+			t.Errorf("unreadable file import = %d, %v", n, err)
+		}
+		os.Chmod(legacy2+"/secret.jpg", 0644)
+
+		legacy3 := t.TempDir()
+		if err := os.MkdirAll(legacy3+"/blocked", 0000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(legacy3+"/blocked", 0755)
+		if _, err := c.ImportLegacyDir(legacy3); err == nil {
+			t.Error("expected walk error for unreadable directory")
+		}
+	}
+}
+
 func TestImageCacheErrorsAndClose(t *testing.T) {
 	if _, err := NewImageCache(nil); err == nil {
 		t.Error("expected error for nil app")

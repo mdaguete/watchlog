@@ -69,7 +69,10 @@ Keys are stored under `cache/images/<size>/<file>`.
 - SPA image URLs point to `/static/cache/images/...`; cache misses are downloaded on demand from TMDB
   and uploaded to PocketBase storage (`filesystem.System.Upload`).
 - `/static/cache/images/` is served with `filesystem.System.Serve` (Range/cache headers, MIME handling).
-- The cache is disposable/regenerable; old local `<datadir>/cache/images` files are not migrated.
+- On startup, existing files from the legacy local `<datadir>/cache/images` directory are copied
+  into PocketBase filesystem (`cache/images/...`) by `ImageCache.ImportLegacyDir` (idempotent,
+  skips existing keys, symlinks and files >10MB; the legacy directory is left untouched).
+- The cache is disposable/regenerable.
 
 ## Backup
 

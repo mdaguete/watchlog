@@ -26,7 +26,7 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 |---------|----------|
 | `internal/handlers` | 98.4% |
 | `internal/db` | 98.7% |
-| `internal/cache` | 98.1% |
+| `internal/cache` | 99.2% |
 | `internal/importer` | 95.8% |
 | `internal/mcp` | 99.3% |
 | `internal/mail` | 99.3% |

@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -77,9 +80,6 @@ func (c *ImageCache) LocalPath(tmdbURL string) string {
 	}
 	rel := path.Clean("/" + parts[1])
 	rel = strings.TrimPrefix(rel, "/")
-	if rel == "" {
-		return ""
-	}
 	return c.prefix + "/" + rel
 }
 
@@ -164,11 +164,7 @@ func (c *ImageCache) Handler() http.Handler {
 		if err := c.fsys.Serve(w, r, key, path.Base(key)); err != nil {
 			if errors.Is(err, filesystem.ErrNotFound) {
 				// Cache miss: fetch on demand from TMDB into PocketBase storage.
-				base := c.imageBase
-				if base == "" {
-					base = "https://image.tmdb.org/t/p/"
-				}
-				if _, ensureErr := c.Ensure(base + rel); ensureErr == nil {
+				if _, ensureErr := c.Ensure(c.imageBase + rel); ensureErr == nil {
 					if err2 := c.fsys.Serve(w, r, key, path.Base(key)); err2 == nil {
 						return
 					}
@@ -197,4 +193,65 @@ func (c *ImageCache) CacheAll(urls []string) int {
 		cached++
 	}
 	return cached
+}
+
+// ImportLegacyDir copies images from the legacy local disk cache directory
+// (<datadir>/cache/images) into PocketBase's filesystem. Existing files in
+// PocketBase storage are skipped, so the import is idempotent and safe on every
+// startup. The legacy directory is left untouched.
+func (c *ImageCache) ImportLegacyDir(dir string) (int, error) {
+	if c == nil || c.fsys == nil {
+		return 0, errors.New("PocketBase filesystem is nil")
+	}
+	if strings.TrimSpace(dir) == "" {
+		return 0, nil
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() {
+		return 0, nil
+	}
+
+	imported := 0
+	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		rel = filepath.ToSlash(rel)
+		key := c.prefix + "/" + rel
+		if ok, err := c.fsys.Exists(key); err == nil && ok {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && fi.Size() > 10<<20 {
+			log.Printf("Cache: skip legacy file %s: too large", p)
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			log.Printf("Cache: skip legacy file %s: %v", p, err)
+			return nil
+		}
+		if err := c.fsys.Upload(data, key); err != nil {
+			log.Printf("Cache: failed to import legacy file %s: %v", p, err)
+			return nil
+		}
+		imported++
+		return nil
+	})
+	if walkErr != nil {
+		return imported, walkErr
+	}
+	return imported, nil
 }

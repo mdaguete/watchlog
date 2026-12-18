@@ -195,6 +195,12 @@ func main() {
 		log.Printf("Warning: image cache disabled: %v", err)
 	} else {
 		defer imgCache.Close()
+		legacyCacheDir := filepath.Join(*dataDir, "cache", "images")
+		if n, err := imgCache.ImportLegacyDir(legacyCacheDir); err != nil {
+			log.Printf("Warning: legacy image cache import failed: %v", err)
+		} else if n > 0 {
+			log.Printf("Cache: imported %d legacy images into PocketBase storage", n)
+		}
 	}
 
 	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), *dataDir)
