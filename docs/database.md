@@ -90,6 +90,13 @@ Keys are stored under `cache/images/<size>/<file>`.
 
 - `db.Backup(label)` uses **PocketBase's native `app.CreateBackup(name)`**, producing a zip archive in `<datadir>/backups/` (data + auxiliary + storage) with a timestamped `watchlog-<label>-<ts>.zip` name.
 - Backups are also available from the PocketBase admin dashboard/API.
+- Daily backup to PocketBase filesystem (`internal/backup.Run`, cron job `watchlog-daily-backup`):
+  - Schedule `BACKUP_CRON` (default `0 4 * * *`, server local time); set `BACKUP_CRON=off` or `disabled` to disable.
+  - Creates a backup labelled `daily`, uploads the zip to PocketBase's app filesystem (`<datadir>/storage/backups/` or S3 `backups/` when S3 is enabled), then removes the local temporary zip.
+  - Keeps the newest `BACKUP_KEEP` archives (default `7`) under `backups/`; older `.zip` backups are pruned. Other files under `backups/` are ignored.
+  - If backup creation/upload fails, the local backup is kept for safety.
+  - When local app storage is used, the `storage/backups` directory is excluded from backup zips via an `OnBackupCreate` hook so previous backups are not recursively embedded.
+  - To restore a backup stored in S3/local app storage, download the zip and use PocketBase's restore flow (or place it in `<datadir>/backups/` and restore from admin).
 
 ## Email
 

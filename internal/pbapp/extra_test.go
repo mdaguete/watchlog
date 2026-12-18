@@ -1,11 +1,14 @@
 package pbapp
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -287,5 +290,31 @@ func TestBootstrapMigrationError(t *testing.T) {
 	app := New(t.TempDir())
 	if err := Bootstrap(app); err == nil {
 		t.Error("Bootstrap should fail when an app migration fails")
+	}
+}
+
+func TestBackupExcludesFilesystemBackups(t *testing.T) {
+	app, _ := openTestApp(t)
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Upload([]byte("old-backup"), "backups/old.zip"); err != nil {
+		t.Fatal(err)
+	}
+	fsys.Close()
+
+	if err := app.CreateBackup("hook-test.zip"); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.OpenReader(filepath.Join(app.DataDir(), "backups", "hook-test.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "storage/backups/") {
+			t.Errorf("backup zip should exclude storage/backups, found %q", f.Name)
+		}
 	}
 }

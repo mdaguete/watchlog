@@ -14,6 +14,13 @@ import (
 // (admin dashboard, REST API or the SPA JS SDK). Existing SQL-based handlers
 // continue to work unchanged because raw SQL does not trigger these hooks.
 func registerHooks(app core.App) {
+	// Backups uploaded to PocketBase's app filesystem live under
+	// storage/backups when local storage is used; exclude that directory from
+	// backup zips to avoid recursively embedding previous backups.
+	app.OnBackupCreate().BindFunc(func(e *core.BackupEvent) error {
+		e.Exclude = append(e.Exclude, "storage/backups")
+		return e.Next()
+	})
 	app.OnRecordAuthWithPasswordRequest("users").BindFunc(func(e *core.RecordAuthWithPasswordRequestEvent) error {
 		if e.Record != nil {
 			if e.Record.GetBool("blocked") {

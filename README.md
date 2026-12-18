@@ -97,6 +97,8 @@ The server automatically loads `.env` on startup (godotenv). All settings are pe
 | `S3_ACCESS_KEY` | With S3 | S3 access key |
 | `S3_SECRET` | With S3 | S3 secret key |
 | `S3_FORCE_PATH_STYLE` | Optional | `true` enables path-style S3 addressing (MinIO, Ceph, etc.) |
+| `BACKUP_CRON` | Optional | Daily backup schedule (default `0 4 * * *`); `off`/`disabled` disables the daily backup |
+| `BACKUP_KEEP` | Optional | Number of daily backups kept in PocketBase filesystem (default `7`) |
 
 Example S3 configuration (works on the first start, before any local files are written):
 

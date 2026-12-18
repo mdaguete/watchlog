@@ -114,5 +114,8 @@ WatchLog handles its image cache separately on startup:
 - TMDB images are disposable/regenerable: any missing image is downloaded on demand when requested
   through `/static/cache/images/...`.
 
-Backups use PocketBase's separate backup S3 settings (`Settings → Backups → S3`); the `S3_*`
-variables above do not configure backup storage.
+PocketBase's native backup storage uses separate backup S3 settings
+(`Settings → Backups → S3`); the `S3_*` variables above do not configure that. However, WatchLog's
+daily backup job (`BACKUP_CRON`, default `0 4 * * *`) uploads its backup zip to the **app filesystem**
+configured above under `backups/` (local `<datadir>/storage/backups/` or S3 `backups/`), keeping
+`BACKUP_KEEP` archives (default `7`). See [docs/database.md](database.md#backup).

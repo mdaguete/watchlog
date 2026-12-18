@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/mdaguete/watchlog/internal/auth"
+	"github.com/mdaguete/watchlog/internal/backup"
 	"github.com/mdaguete/watchlog/internal/cache"
 	"github.com/mdaguete/watchlog/internal/db"
 	"github.com/mdaguete/watchlog/internal/handlers"
@@ -238,6 +240,36 @@ func main() {
 	app.Cron().MustAdd("watchlog-cleanup-magic-links", "0 * * * *", func() {
 		database.CleanExpiredMagicLinks()
 	})
+
+	// Daily PocketBase backup uploaded to PocketBase's app filesystem
+	// (local storage/ or S3 configured above).
+	backupCron := strings.TrimSpace(os.Getenv("BACKUP_CRON"))
+	if backupCron == "" {
+		backupCron = backup.DefaultCron
+	}
+	if backupCron == "off" || backupCron == "disabled" {
+		log.Println("Backup: daily backup disabled")
+	} else {
+		keep := backup.DefaultKeep
+		if raw := strings.TrimSpace(os.Getenv("BACKUP_KEEP")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				keep = n
+			} else {
+				log.Printf("Backup: invalid BACKUP_KEEP=%q, using %d", raw, keep)
+			}
+		}
+		if err := app.Cron().Add("watchlog-daily-backup", backupCron, func() {
+			key, err := backup.Run(database, "daily", keep)
+			if err != nil {
+				log.Printf("Backup: daily backup failed: %v", err)
+				return
+			}
+			log.Printf("Backup: uploaded %s", key)
+		}); err != nil {
+			log.Fatalf("Invalid BACKUP_CRON (%q): %v", backupCron, err)
+		}
+		log.Printf("Backup: daily backup scheduled (%s, keep=%d)", backupCron, keep)
+	}
 
 	// Run the initial upcoming cache refresh once on startup.
 	if tmdbClient.Enabled() {
