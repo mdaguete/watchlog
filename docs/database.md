@@ -88,15 +88,13 @@ Keys are stored under `cache/images/<size>/<file>`.
 
 ## Backup
 
-- `db.Backup(label)` uses **PocketBase's native `app.CreateBackup(name)`**, producing a zip archive in `<datadir>/backups/` (data + auxiliary + storage) with a timestamped `watchlog-<label>-<ts>.zip` name.
-- Backups are also available from the PocketBase admin dashboard/API.
-- Daily backup to PocketBase filesystem (`internal/backup.Run`, cron job `watchlog-daily-backup`):
-  - Schedule `BACKUP_CRON` (default `0 4 * * *`, server local time); set `BACKUP_CRON=off` or `disabled` to disable.
-  - Creates a backup labelled `daily`, uploads the zip to PocketBase's app filesystem (`<datadir>/storage/backups/` or S3 `backups/` when S3 is enabled), then removes the local temporary zip.
-  - Keeps the newest `BACKUP_KEEP` archives (default `7`) under `backups/`; older `.zip` backups are pruned. Other files under `backups/` are ignored.
-  - If backup creation/upload fails, the local backup is kept for safety.
-  - When local app storage is used, the `storage/backups` directory is excluded from backup zips via an `OnBackupCreate` hook so previous backups are not recursively embedded.
-  - To restore a backup stored in S3/local app storage, download the zip and use PocketBase's restore flow (or place it in `<datadir>/backups/` and restore from admin).
+- `db.Backup(label)` uses **PocketBase's native `app.CreateBackup(name)`**, producing a zip archive with a timestamped `watchlog-<label>-<ts>.zip` name (used by destructive operations such as history imports).
+- Scheduled backups use **PocketBase's native auto backup system** (`Settings → Backups`), including its native cron job (`__pbAutoBackup__`), retention and admin UI/API list/restore:
+  - `BACKUP_CRON` maps to `Settings.Backups.Cron` (default `0 4 * * *`, server local time; `off`/`disabled` clears it). If unset, existing admin-configured cron is preserved; a fresh/empty cron gets the daily default.
+  - `BACKUP_KEEP` maps to `Settings.Backups.CronMaxKeep` (default `7` when the cron default is applied; unset preserves admin values).
+  - Destination is PocketBase's **backups filesystem**: local `<datadir>/backups/` by default, or S3 when `S3_ENABLED=true` (the same `S3_*` variables configure both app files and `Settings.Backups.S3`). Backups are named `@auto_pb_backup_<app>_<timestamp>.zip`.
+  - Manage, download and restore native backups from the PocketBase admin (`:8091/_/` → Backups) or `/api/backups` (blocked on the public port).
+- `storage/backups` is excluded from backup zips via an `OnBackupCreate` hook (protects against legacy/auxiliary backups stored under app storage).
 
 ## Email
 

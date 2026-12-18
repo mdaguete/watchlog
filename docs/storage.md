@@ -10,10 +10,10 @@ PocketBase's S3 storage can be configured either:
 
 ## Environment variables
 
-These variables configure PocketBase's **app files S3 storage** (not backups; backup S3 is a
-separate PocketBase setting). They are applied at startup after `pbapp.Bootstrap` and before the
-image cache/filesystem is created, so a fresh installation can start directly on S3 without writing
-to `<datadir>/storage/`.
+These variables configure PocketBase's **app files S3 storage** and, with the same bucket/credentials,
+its **native backup S3 storage** (`Settings.Backups.S3`). They are applied at startup after
+`pbapp.Bootstrap` and before the image cache/filesystem is created, so a fresh installation can start
+directly on S3 without writing to `<datadir>/storage/`.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -114,8 +114,22 @@ WatchLog handles its image cache separately on startup:
 - TMDB images are disposable/regenerable: any missing image is downloaded on demand when requested
   through `/static/cache/images/...`.
 
-PocketBase's native backup storage uses separate backup S3 settings
-(`Settings → Backups → S3`); the `S3_*` variables above do not configure that. However, WatchLog's
-daily backup job (`BACKUP_CRON`, default `0 4 * * *`) uploads its backup zip to the **app filesystem**
-configured above under `backups/` (local `<datadir>/storage/backups/` or S3 `backups/`), keeping
-`BACKUP_KEEP` archives (default `7`). See [docs/database.md](database.md#backup).
+## Native auto backups
+
+Scheduled backups use PocketBase's native auto backup system (`Settings → Backups`):
+
+- `S3_ENABLED=true` copies the same `S3_*` bucket/credentials into `Settings.Backups.S3`, so native
+  backups are stored in the same bucket as app files (auto backup keys use the
+  `@auto_pb_backup_...` prefix; app files use `cache/...`). `S3_ENABLED=false` disables both.
+- `BACKUP_CRON` maps to `Settings.Backups.Cron` (default `0 4 * * *`; `off`/`disabled` disables).
+  If unset, an existing admin-configured non-empty cron is preserved.
+- `BACKUP_KEEP` maps to `Settings.Backups.CronMaxKeep` (default `7` when the default cron is applied).
+- Backups are listed, downloaded and restored natively from the PocketBase admin
+  (`:8091/_/` → Backups) or `/api/backups`.
+
+> Note: because native backups share the app S3 bucket, the PocketBase Backups admin lists **all
+> objects in the bucket** (including `cache/images/...`). Backup creation/pruning only touches the
+> `@auto_pb_backup_` prefix. If you prefer a clean backup list, configure `Settings → Backups → S3`
+> manually with a separate bucket instead of `S3_ENABLED` (or leave backups local).
+
+See [docs/database.md](database.md#backup).

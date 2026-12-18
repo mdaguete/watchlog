@@ -27,12 +27,11 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 | `internal/handlers` | 98.4% |
 | `internal/db` | 98.7% |
 | `internal/cache` | 98.6% |
-| `internal/backup` | 97.4% |
 | `internal/importer` | 95.8% |
 | `internal/mcp` | 99.3% |
 | `internal/mail` | 99.3% |
 | `internal/worker` | 97.5% |
-| `internal/pbapp` | 95.5% |
+| `internal/pbapp` | 96.0% |
 | `internal/pbmigrations` | 96.3% |
 | `internal/auth` | 97.1% |
 | `internal/tmdb` | 99.3% |
@@ -61,8 +60,6 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
   refresher lifecycle, error branches.
 - `internal/mcp/*_test.go`: helper functions, server construction, tool handlers with scopes and a
   fake TMDB server, error paths.
-- `internal/backup/backup_test.go`: daily backup creation/upload to PocketBase filesystem, pruning,
-  recursion exclusion and error branches.
 - `internal/cache/cache_test.go`: PocketBase filesystem cache (Ensure/Exists/CacheAll/Handler), on-demand
   serving, legacy local cache import + cleanup, local-storage-to-S3 migration, and error branches.
 - `cmd/server/main_test.go`: server config flags/env (`-addr`, `-admin-addr`, `ADMIN_ADDR`, `-datadir`)

@@ -90,15 +90,15 @@ The server automatically loads `.env` on startup (godotenv). All settings are pe
 | `TMDB_API_KEY` | Optional | TMDB API key for metadata |
 | `SMTP_URL` | Optional | SMTP connection for magic links and password recovery |
 | `WATCHLOG_URL` | Optional | Public URL for email links |
-| `S3_ENABLED` | Optional | `true` enables PocketBase S3 file storage at startup; `false` disables it; unset keeps DB settings |
+| `S3_ENABLED` | Optional | `true` enables PocketBase S3 file **and native backup** storage at startup; `false` disables both; unset keeps DB settings |
 | `S3_BUCKET` | With S3 | S3 bucket name |
 | `S3_REGION` | With S3 | S3 region |
 | `S3_ENDPOINT` | With S3 | S3 endpoint URL or host |
 | `S3_ACCESS_KEY` | With S3 | S3 access key |
 | `S3_SECRET` | With S3 | S3 secret key |
 | `S3_FORCE_PATH_STYLE` | Optional | `true` enables path-style S3 addressing (MinIO, Ceph, etc.) |
-| `BACKUP_CRON` | Optional | Daily backup schedule (default `0 4 * * *`); `off`/`disabled` disables the daily backup |
-| `BACKUP_KEEP` | Optional | Number of daily backups kept in PocketBase filesystem (default `7`) |
+| `BACKUP_CRON` | Optional | Native PocketBase auto backup schedule (default `0 4 * * *`); `off`/`disabled` disables it |
+| `BACKUP_KEEP` | Optional | Number of native auto backups kept (default `7`) |
 
 Example S3 configuration (works on the first start, before any local files are written):
 
@@ -113,7 +113,10 @@ S3_FORCE_PATH_STYLE=false
 ```
 
 See [docs/storage.md](docs/storage.md) for the full S3 variable reference, AWS/MinIO examples,
-Docker usage and migration behaviour. In short: WatchLog migrates its local image cache
+Docker usage and migration behaviour. The same S3 configuration is also used for PocketBase's
+**native auto backups** (`Settings → Backups`), scheduled daily at 04:00 (`BACKUP_CRON`) and keeping
+the last 7 backups (`BACKUP_KEEP`) by default; they are managed/restored from the PocketBase admin
+(`:8091/_/` → Backups). In short: WatchLog migrates its local image cache
 (`<datadir>/storage/cache/images` and legacy `<datadir>/cache/images`) to S3 on startup;
 PocketBase does not migrate arbitrary collection files between local storage and S3, and the image
 cache is disposable and regenerated on demand if needed.
