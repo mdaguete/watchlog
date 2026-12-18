@@ -1,0 +1,388 @@
+body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; }
+.nav-link { position: relative; }
+.nav-link::after {
+    content: '';
+    position: absolute;
+    bottom: -2px;
+    left: 0;
+    width: 0;
+    height: 1px;
+    background: currentColor;
+    transition: width 0.3s ease;
+}
+.nav-link:hover::after { width: 100%; }
+.line-clamp-3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+/* Dark mode: invert key utility colors */
+.dark .bg-white { background-color: #111 !important; }
+.dark .bg-wl-light { background-color: #1a1a1a !important; }
+.dark .text-black, .dark .text-wl-black { color: #f5f5f5 !important; }
+.dark .text-wl-dark { color: #e0e0e0 !important; }
+.dark .text-wl-gray { color: #999 !important; }
+.dark .border-wl-border { border-color: #333 !important; }
+.dark .border-black { border-color: #f5f5f5 !important; }
+.dark .bg-black { background-color: #f5f5f5 !important; color: #111 !important; }
+.dark .hover\:bg-black:hover { background-color: #f5f5f5 !important; color: #111 !important; }
+.dark .hover\:text-black:hover { color: #f5f5f5 !important; }
+.dark .hover\:border-black:hover { border-color: #f5f5f5 !important; }
+.dark .border-b.border-black { border-color: #f5f5f5 !important; }
+.dark input, .dark select, .dark textarea { background-color: transparent; color: inherit; }
+.dark select option { background-color: #111; color: #f5f5f5; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.toast { position: fixed; bottom: 1rem; right: 1rem; z-index: 100; padding: .75rem 1rem; background: #000; color: #fff; font-size: .7rem; letter-spacing: .15em; text-transform: uppercase; }
+.dark .toast { background: #f5f5f5; color: #111; }
+
+/* --------------------------------------------------------------------------
+   iOS native theme (Settings → Theme → iOS)
+   Native iOS grouped background, SF typography, frosted navigation bar,
+   inset grouped cards, blue accent, rounded controls and safe areas.
+   Follows the system light/dark appearance.
+   -------------------------------------------------------------------------- */
+.theme-ios {
+    --ios-bg: #f2f2f7;
+    --ios-card: #ffffff;
+    --ios-fill: rgba(118, 118, 128, 0.12);
+    --ios-separator: rgba(60, 60, 67, 0.29);
+    --ios-label: #000000;
+    --ios-secondary: rgba(60, 60, 67, 0.6);
+    --ios-accent: #007aff;
+    --ios-accent-press: #0062cc;
+    --ios-nav: rgba(249, 249, 249, 0.82);
+    --ios-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.theme-ios.dark {
+    --ios-bg: #000000;
+    --ios-card: #1c1c1e;
+    --ios-fill: rgba(118, 118, 128, 0.24);
+    --ios-separator: rgba(84, 84, 88, 0.65);
+    --ios-label: #ffffff;
+    --ios-secondary: rgba(235, 235, 245, 0.6);
+    --ios-accent: #0a84ff;
+    --ios-accent-press: #409cff;
+    --ios-nav: rgba(22, 22, 24, 0.82);
+    --ios-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+html.theme-ios,
+html.theme-ios body {
+    background: var(--ios-bg) !important;
+    color: var(--ios-label) !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+}
+.theme-ios .font-serif,
+.theme-ios h1,
+.theme-ios h2,
+.theme-ios h3 {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.theme-ios header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--ios-nav) !important;
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 0.5px solid var(--ios-separator) !important;
+    padding-top: env(safe-area-inset-top);
+}
+.theme-ios header .h-16,
+.theme-ios header .sm\:h-20 {
+    height: 48px !important;
+}
+.theme-ios header a[href="#/"] {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    text-transform: none;
+}
+.theme-ios .nav-link {
+    color: var(--ios-accent) !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 500;
+}
+.theme-ios .nav-link::after { display: none; }
+.theme-ios main {
+    background: var(--ios-bg);
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom));
+}
+.theme-ios main .border,
+.theme-ios main .border-b {
+    border-color: var(--ios-separator) !important;
+}
+.theme-ios main .border {
+    background: var(--ios-card) !important;
+    border-radius: 16px !important;
+    box-shadow: var(--ios-shadow);
+}
+.theme-ios .bg-white { background-color: var(--ios-card) !important; }
+.theme-ios .bg-wl-light { background-color: var(--ios-fill) !important; }
+.theme-ios .bg-black {
+    background-color: var(--ios-accent) !important;
+    border-color: var(--ios-accent) !important;
+    color: #ffffff !important;
+}
+.theme-ios .text-black,
+.theme-ios .text-wl-black { color: var(--ios-label) !important; }
+.theme-ios .text-wl-dark { color: var(--ios-label) !important; }
+.theme-ios .text-wl-gray { color: var(--ios-secondary) !important; }
+.theme-ios .border-wl-border { border-color: var(--ios-separator) !important; }
+.theme-ios .border-black { border-color: var(--ios-accent) !important; }
+.theme-ios .hover\:bg-black:hover {
+    background-color: var(--ios-accent-press) !important;
+    color: #ffffff !important;
+}
+.theme-ios .hover\:text-black:hover { color: var(--ios-accent) !important; }
+.theme-ios .hover\:border-black:hover { border-color: var(--ios-accent) !important; }
+.theme-ios .border-b.border-black { border-color: var(--ios-separator) !important; }
+.theme-ios button {
+    text-transform: none !important;
+    letter-spacing: 0 !important;
+    font-weight: 600;
+    border-radius: 12px !important;
+    font-family: inherit;
+}
+.theme-ios a.px-3,
+.theme-ios a.px-4,
+.theme-ios a.px-5 {
+    border-radius: 12px !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 600;
+}
+.theme-ios input,
+.theme-ios select,
+.theme-ios textarea {
+    background: var(--ios-fill) !important;
+    color: var(--ios-label) !important;
+    border: 0.5px solid var(--ios-separator) !important;
+    border-radius: 10px !important;
+    padding: 0.6rem 0.75rem;
+    font-size: 15px;
+    font-family: inherit;
+}
+.theme-ios input:focus,
+.theme-ios select:focus,
+.theme-ios textarea:focus {
+    outline: 2px solid rgba(0, 122, 255, 0.4);
+    border-color: var(--ios-accent) !important;
+}
+.theme-ios select option {
+    background: var(--ios-card);
+    color: var(--ios-label);
+}
+.theme-ios .aspect-\[2\/3\],
+.theme-ios .aspect-video {
+    border-radius: 12px;
+    overflow: hidden;
+}
+.theme-ios main img { border-radius: 10px; }
+.theme-ios table {
+    background: var(--ios-card);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: var(--ios-shadow);
+}
+.theme-ios td,
+.theme-ios th { border-color: var(--ios-separator) !important; }
+.theme-ios #mnav:not(.hidden) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 60;
+    background: var(--ios-nav) !important;
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-top: 0.5px solid var(--ios-separator) !important;
+    border-radius: 16px 16px 0 0;
+    padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.12);
+}
+.theme-ios #mnav a,
+.theme-ios #mnav button {
+    color: var(--ios-accent) !important;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 15px;
+    font-weight: 500;
+}
+.theme-ios .toast {
+    background: var(--ios-card);
+    color: var(--ios-label);
+    border: 0.5px solid var(--ios-separator);
+    border-radius: 999px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+.theme-ios.dark .toast {
+    background: #2c2c2e;
+    color: #ffffff;
+}
+.theme-ios.dark .bg-white { background-color: var(--ios-card) !important; }
+.theme-ios.dark .bg-wl-light { background-color: var(--ios-fill) !important; }
+.theme-ios.dark .text-black,
+.theme-ios.dark .text-wl-black { color: var(--ios-label) !important; }
+.theme-ios.dark .text-wl-gray { color: var(--ios-secondary) !important; }
+.theme-ios.dark .border-wl-border { border-color: var(--ios-separator) !important; }
+.theme-ios.dark .bg-black {
+    background-color: var(--ios-accent) !important;
+    color: #ffffff !important;
+}
+.theme-ios.dark .hover\:bg-black:hover {
+    background-color: var(--ios-accent-press) !important;
+    color: #ffffff !important;
+}
+
+/* --------------------------------------------------------------------------
+   Liquid Glass refinements (iOS 26-inspired): translucent layered materials,
+   frosted navigation, specular edges, soft depth and floating glass controls.
+   -------------------------------------------------------------------------- */
+.theme-ios {
+    --ios-bg: #eef1f7;
+    --ios-card: rgba(255, 255, 255, 0.62);
+    --ios-fill: rgba(118, 118, 128, 0.14);
+    --ios-separator: rgba(60, 60, 67, 0.16);
+    --ios-label: #0b0b0f;
+    --ios-secondary: rgba(60, 60, 67, 0.62);
+    --ios-accent: #007aff;
+    --ios-accent-press: #0066d6;
+    --ios-glass: linear-gradient(135deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.48));
+    --ios-glass-strong: linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.64));
+    --ios-glass-border: rgba(255, 255, 255, 0.72);
+    --ios-glass-shadow: 0 10px 30px rgba(31, 41, 55, 0.10), 0 1px 0 rgba(255, 255, 255, 0.85) inset, 0 -1px 0 rgba(255, 255, 255, 0.25) inset;
+    --ios-nav: rgba(255, 255, 255, 0.56);
+    --ios-header-shadow: 0 8px 32px rgba(31, 41, 55, 0.08), 0 1px 0 rgba(255, 255, 255, 0.7) inset;
+    --ios-wallpaper:
+        radial-gradient(900px 500px at 8% -10%, rgba(0, 122, 255, 0.16), transparent 60%),
+        radial-gradient(800px 520px at 95% 0%, rgba(175, 82, 222, 0.13), transparent 58%),
+        radial-gradient(700px 420px at 50% 110%, rgba(48, 209, 88, 0.08), transparent 62%);
+    color-scheme: light;
+}
+.theme-ios.dark {
+    --ios-bg: #050507;
+    --ios-card: rgba(28, 28, 30, 0.58);
+    --ios-fill: rgba(118, 118, 128, 0.22);
+    --ios-separator: rgba(255, 255, 255, 0.10);
+    --ios-label: #ffffff;
+    --ios-secondary: rgba(235, 235, 245, 0.62);
+    --ios-accent: #0a84ff;
+    --ios-accent-press: #409cff;
+    --ios-glass: linear-gradient(135deg, rgba(44, 44, 46, 0.72), rgba(28, 28, 30, 0.46));
+    --ios-glass-strong: linear-gradient(135deg, rgba(58, 58, 60, 0.86), rgba(36, 36, 38, 0.62));
+    --ios-glass-border: rgba(255, 255, 255, 0.14);
+    --ios-glass-shadow: 0 12px 34px rgba(0, 0, 0, 0.48), 0 1px 0 rgba(255, 255, 255, 0.12) inset;
+    --ios-nav: rgba(22, 22, 24, 0.54);
+    --ios-header-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+    --ios-wallpaper:
+        radial-gradient(900px 500px at 8% -10%, rgba(10, 132, 255, 0.20), transparent 60%),
+        radial-gradient(800px 520px at 95% 0%, rgba(191, 90, 242, 0.16), transparent 58%),
+        radial-gradient(700px 420px at 50% 110%, rgba(48, 209, 88, 0.09), transparent 62%);
+    color-scheme: dark;
+}
+html.theme-ios body,
+html.theme-ios body.bg-white,
+html.theme-ios.dark body,
+html.theme-ios.dark body.bg-white {
+    background-color: var(--ios-bg) !important;
+    background-image: var(--ios-wallpaper) !important;
+    background-attachment: fixed !important;
+    background-repeat: no-repeat !important;
+    background-size: cover !important;
+}
+.theme-ios header {
+    background: var(--ios-nav) !important;
+    backdrop-filter: blur(30px) saturate(200%);
+    -webkit-backdrop-filter: blur(30px) saturate(200%);
+    border-bottom: 1px solid var(--ios-glass-border) !important;
+    box-shadow: var(--ios-header-shadow) !important;
+}
+.theme-ios .nav-link {
+    padding: 0.35rem 0.65rem;
+    border-radius: 999px;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+.theme-ios .nav-link:hover {
+    background: var(--ios-glass) !important;
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+}
+.theme-ios main .border:not(button):not(input):not(select):not(textarea) {
+    background: var(--ios-glass) !important;
+    border: 1px solid var(--ios-glass-border) !important;
+    box-shadow: var(--ios-glass-shadow) !important;
+    backdrop-filter: blur(26px) saturate(185%);
+    -webkit-backdrop-filter: blur(26px) saturate(185%);
+}
+.theme-ios main button.border:not(.bg-black),
+.theme-ios main a.border:not(.bg-black) {
+    background: var(--ios-glass-strong) !important;
+    border: 1px solid var(--ios-glass-border) !important;
+    box-shadow: 0 6px 20px rgba(31, 41, 55, 0.10), 0 1px 0 rgba(255, 255, 255, 0.8) inset !important;
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+.theme-ios .bg-black,
+.theme-ios button.bg-black,
+.theme-ios.dark .bg-black,
+.theme-ios.dark button.bg-black {
+    background: linear-gradient(180deg, #1a8cff 0%, #0071e3 100%) !important;
+    border-color: rgba(0, 113, 227, 0.7) !important;
+    color: #ffffff !important;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.42) inset, 0 8px 22px rgba(0, 113, 227, 0.38) !important;
+    backdrop-filter: blur(18px) saturate(180%);
+    -webkit-backdrop-filter: blur(18px) saturate(180%);
+}
+.theme-ios .hover\:bg-black:hover,
+.theme-ios button.bg-black:hover,
+.theme-ios.dark .hover\:bg-black:hover,
+.theme-ios.dark button.bg-black:hover {
+    background: linear-gradient(180deg, #3399ff 0%, #0077ed 100%) !important;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 10px 26px rgba(0, 113, 227, 0.46) !important;
+}
+.theme-ios input,
+.theme-ios select,
+.theme-ios textarea {
+    background: var(--ios-glass-strong) !important;
+    border: 1px solid var(--ios-glass-border) !important;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 1px 2px rgba(31, 41, 55, 0.06) !important;
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+.theme-ios table {
+    background: var(--ios-glass) !important;
+    border: 1px solid var(--ios-glass-border) !important;
+    box-shadow: var(--ios-glass-shadow) !important;
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+.theme-ios #mnav:not(.hidden) {
+    background: var(--ios-nav) !important;
+    backdrop-filter: blur(34px) saturate(200%);
+    -webkit-backdrop-filter: blur(34px) saturate(200%);
+    border: 1px solid var(--ios-glass-border) !important;
+    border-bottom: 0 !important;
+    border-radius: 24px 24px 0 0;
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.18), 0 1px 0 rgba(255, 255, 255, 0.45) inset !important;
+}
+.theme-ios .toast {
+    background: var(--ios-glass-strong) !important;
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--ios-glass-border) !important;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), 0 1px 0 rgba(255, 255, 255, 0.6) inset !important;
+}

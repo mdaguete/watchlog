@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"flag"
-	"html/template"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -13,14 +13,18 @@ import (
 	"syscall"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/ui"
 	"github.com/joho/godotenv"
 
 	"github.com/mdaguete/watchlog/internal/auth"
 	"github.com/mdaguete/watchlog/internal/cache"
 	"github.com/mdaguete/watchlog/internal/db"
 	"github.com/mdaguete/watchlog/internal/handlers"
-	"github.com/mdaguete/watchlog/internal/i18n"
 	mcpserver "github.com/mdaguete/watchlog/internal/mcp"
+	"github.com/mdaguete/watchlog/internal/pbapp"
+	"github.com/mdaguete/watchlog/internal/routeguard"
 	"github.com/mdaguete/watchlog/internal/tmdb"
 	"github.com/mdaguete/watchlog/internal/worker"
 )
@@ -50,7 +54,7 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 func setupMiddleware(next http.Handler, database *db.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setupDone := database.HasUsers() && database.GetSetting("setup_complete") == "true"
-		if !setupDone && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/static/") {
+		if !setupDone && r.URL.Path != "/" && r.URL.Path != "/setup" && r.URL.Path != "/import" && r.URL.Path != "/login" && r.URL.Path != "/logout" && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/static/") && !strings.HasPrefix(r.URL.Path, "/spa/") {
 			http.Redirect(w, r, "/setup", http.StatusFound)
 			return
 		}
@@ -74,26 +78,111 @@ func (lw *loggingResponseWriter) Flush() {
 	}
 }
 
+// config holds the command-line/environment configuration for the server.
+type config struct {
+	addr      string
+	adminAddr string
+	dataDir   string
+}
+
+// parseConfig parses server flags, using ADMIN_ADDR from the environment as
+// the default for -admin-addr.
+func parseConfig(args []string, getenv func(string) string) (config, error) {
+	defaultAdminAddr := getenv("ADMIN_ADDR")
+	if defaultAdminAddr == "" {
+		defaultAdminAddr = ":8091"
+	}
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	addr := fs.String("addr", ":8080", "Public HTTP listen address")
+	adminAddr := fs.String("admin-addr", defaultAdminAddr, "PocketBase admin listen address (empty disables the admin server)")
+	dataDir := fs.String("datadir", ".", "Data directory (database, cache, tmp)")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
+	}
+	if *adminAddr != "" && *adminAddr == *addr {
+		return config{}, fmt.Errorf("admin-addr (%s) must differ from the public addr (%s)", *adminAddr, *addr)
+	}
+	return config{addr: *addr, adminAddr: *adminAddr, dataDir: *dataDir}, nil
+}
+
+// newAdminMux builds the HTTP handler for the separate PocketBase admin
+// listener (admin UI + admin-only PocketBase APIs).
+func newAdminMux(app core.App) (http.Handler, error) {
+	adminRouter, err := apis.NewRouter(app)
+	if err != nil {
+		return nil, err
+	}
+	if ui.DistDirFS != nil {
+		adminRouter.GET("/_/{path...}", apis.Static(ui.DistDirFS, false))
+		adminRouter.GET("/_", func(e *core.RequestEvent) error {
+			return e.Redirect(http.StatusFound, "/_/")
+		})
+	}
+	return adminRouter.BuildMux()
+}
+
 func main() {
-	addr := flag.String("addr", ":8080", "HTTP listen address")
-	dataDir := flag.String("datadir", ".", "Data directory (database, cache, tmp)")
-	flag.Parse()
-
-	// Load .env if present
+	// Load .env if present (before flags so ADMIN_ADDR can come from .env).
 	godotenv.Load()
+	cfg, err := parseConfig(os.Args[1:], os.Getenv)
+	if err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
+	addr := cfg.addr
+	adminAddr := cfg.adminAddr
+	dataDir := cfg.dataDir
 
-	log.Printf("WatchLog starting on %s", *addr)
-	log.Printf("Data directory: %s", *dataDir)
+	log.Printf("WatchLog starting on %s", addr)
+	if adminAddr != "" {
+		log.Printf("PocketBase admin server: %s", adminAddr)
+	} else {
+		log.Printf("PocketBase admin server disabled")
+	}
+	log.Printf("Data directory: %s", dataDir)
 
 	// Ensure data directory exists
-	os.MkdirAll(*dataDir, 0755)
+	os.MkdirAll(dataDir, 0755)
 
-	dbFile := filepath.Join(*dataDir, "watchlog.db")
-	database, err := db.New(dbFile)
-	if err != nil {
-		log.Fatalf("Failed to open database: %v", err)
+	// Embedded PocketBase backend (data.db, collections, auth, router, admin).
+	app := pbapp.New(dataDir)
+	if err := pbapp.Bootstrap(app); err != nil {
+		log.Fatalf("Failed to initialize PocketBase: %v", err)
 	}
-	defer database.Close()
+	// Optional S3 file storage configured from environment before any file is
+	// written locally (also works on a fresh installation's first start).
+	if err := pbapp.ApplyS3Env(app, os.Getenv); err != nil {
+		log.Fatalf("Invalid S3 configuration: %v", err)
+	}
+	if app.Settings().S3.Enabled {
+		log.Printf("S3: file storage enabled (bucket=%s, endpoint=%s)", app.Settings().S3.Bucket, app.Settings().S3.Endpoint)
+	}
+	// Native PocketBase auto backup cron/retention (stored in the backups
+	// filesystem: local <datadir>/backups or the S3 bucket above).
+	if err := pbapp.ApplyBackupEnv(app, os.Getenv); err != nil {
+		log.Fatalf("Invalid backup configuration: %v", err)
+	}
+	if cron := app.Settings().Backups.Cron; cron != "" {
+		storage := "local"
+		if app.Settings().Backups.S3.Enabled {
+			storage = "s3"
+		}
+		log.Printf("Backup: native auto backup scheduled (cron=%s, keep=%d, storage=%s)", cron, app.Settings().Backups.CronMaxKeep, storage)
+	} else {
+		log.Println("Backup: native auto backup disabled")
+	}
+	database := db.NewWithApp(app, filepath.Join(dataDir, "data.db"))
+
+	// Auto-import a legacy watchlog.db database on first start.
+	if migrated, err := database.MigrateLegacy(filepath.Join(dataDir, "watchlog.db")); err != nil {
+		log.Fatalf("Failed to migrate legacy database: %v", err)
+	} else if migrated {
+		log.Println("Legacy watchlog.db imported into PocketBase collections")
+		// Legacy settings may change auth flags; sync them into the users
+		// collection now instead of waiting for the next restart.
+		if err := auth.SyncPocketBase(app, database.GetSetting("auth_registration") != "disabled", database.GetSetting("auth_password") != "disabled"); err != nil {
+			log.Printf("Warning: failed to sync auth settings after legacy import: %v", err)
+		}
+	}
 
 	// TMDB client: env var takes priority, then DB setting
 	tmdbKey := os.Getenv("TMDB_API_KEY")
@@ -156,10 +245,21 @@ func main() {
 		}
 	}
 
-	// Start background worker for upcoming episodes cache
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	worker.StartUpcomingRefresher(ctx, database, tmdbClient)
+	// Schedule background jobs with PocketBase's cron.
+	app.Cron().MustAdd("watchlog-upcoming", "0 3 * * *", func() {
+		worker.RefreshUpcomingCache(database, tmdbClient)
+	})
+	app.Cron().MustAdd("watchlog-cleanup-magic-links", "0 * * * *", func() {
+		database.CleanExpiredMagicLinks()
+	})
+
+	// Run the initial upcoming cache refresh once on startup.
+	if tmdbClient.Enabled() {
+		go func() {
+			log.Println("Worker: initial upcoming cache refresh starting...")
+			worker.RefreshUpcomingCache(database, tmdbClient)
+		}()
+	}
 
 	// Run pending TMDB refresh if a migration flagged it
 	if database.TMDBRefreshPending() && tmdbClient.Enabled() {
@@ -171,185 +271,79 @@ func main() {
 		}()
 	}
 
-	// Image cache directory (relative to DB path)
-	cacheDir := filepath.Join(*dataDir, "cache", "images")
-	imgCache, err := cache.NewImageCache(cacheDir)
+	// Image cache backed by PocketBase's filesystem (local storage/ or S3).
+	imgCache, err := cache.NewImageCache(app)
 	if err != nil {
 		log.Printf("Warning: image cache disabled: %v", err)
+	} else {
+		defer imgCache.Close()
+		legacyCacheDir := filepath.Join(dataDir, "cache", "images")
+		if n, err := imgCache.ImportLegacyDir(legacyCacheDir); err != nil {
+			log.Printf("Warning: legacy image cache import failed: %v", err)
+		} else if n > 0 {
+			log.Printf("Cache: imported %d legacy images into PocketBase storage", n)
+		}
+		// When S3 is enabled, also migrate any cached images from a previous
+		// local PocketBase storage directory.
+		if app.Settings().S3.Enabled {
+			localStorageCache := filepath.Join(dataDir, "storage", "cache", "images")
+			if n, err := imgCache.ImportLocalStorageDir(localStorageCache); err != nil {
+				log.Printf("Warning: local image cache migration to S3 failed: %v", err)
+			} else if n > 0 {
+				log.Printf("Cache: migrated %d local images to S3 storage", n)
+			}
+		}
 	}
 
-	// Parse templates
-	funcMap := template.FuncMap{
-		"T": i18n.T,
-		"dict": func(values ...any) map[string]any {
-			m := make(map[string]any, len(values)/2)
-			for i := 0; i+1 < len(values); i += 2 {
-				key, _ := values[i].(string)
-				m[key] = values[i+1]
-			}
-			return m
-		},
-		"Loc": func(lang, es, en string) string {
-			if lang == "en" && en != "" {
-				return en
-			}
-			if es != "" {
-				return es
-			}
-			return en
-		},
-		"LocGenres": func(lang, es, en string) string {
-			if lang == "en" && en != "" {
-				return en
-			}
-			return i18n.TranslateGenres(lang, es)
-		},
-		"LocName": func(lang, name, nameES, nameEN string) string {
-			if lang == "en" {
-				if nameEN != "" { return nameEN }
-				return name
-			}
-			if nameES != "" { return nameES }
-			return name
-		},
-		"ImgURL": func(url string) string {
-			if imgCache == nil || url == "" { return url }
-			local, err := imgCache.Ensure(url)
-			if err != nil { return url }
-			return local
-		},
-		"min": func(a, b int) int {
-			if a < b {
-				return a
-			}
-			return b
-		},
-		"mul": func(a, b int) int {
-			return a * b
-		},
-		"add": func(a, b int) int {
-			return a + b
-		},
-		"mod": func(a, b int) int {
-			return a % b
-		},
-		"dtLocal": func(t time.Time) string {
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("2006-01-02T15:04")
-		},
-		"dt": func(t time.Time) string {
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("2006-01-02 15:04")
-		},
-	}
-	tmpl, err := template.New("").Funcs(funcMap).ParseGlob("web/templates/*.html")
-	if err != nil {
-		log.Fatalf("Failed to parse templates: %v", err)
-	}
-
-	h := handlers.New(database, tmpl, tmdbClient, auth.NewSessionStore(database), imgCache, *dataDir)
+	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), dataDir)
 
 	mux := http.NewServeMux()
 
-	// Setup (first run)
-	mux.HandleFunc("GET /setup", h.PageSetup)
-	mux.HandleFunc("POST /setup", h.HandleSetup)
+	// SPA (PocketBase JS SDK) + JSON APIs. The legacy HTMX page routes are no
+	// longer mounted; setup, auth, imports and admin are handled by the SPA.
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "web/spa/index.html")
+	})
+	spaFS := http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa")))
+	mux.Handle("GET /spa/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		spaFS.ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("GET /api/status", h.APIStatus)
+	mux.HandleFunc("POST /api/setup", h.APISetup)
+	mux.HandleFunc("POST /api/magic-login", h.APIMagicLogin)
+	mux.HandleFunc("GET /api/auth/magic", h.APIMagicAuth)
+	mux.HandleFunc("GET /api/invite", h.APIInviteGet)
+	mux.HandleFunc("POST /api/invite", h.APIInviteAccept)
+	mux.HandleFunc("GET /api/me", h.APIMeGet)
+	mux.HandleFunc("POST /api/me", h.APIMeSave)
+	mux.HandleFunc("POST /api/import", h.APIImportTVTime)
+	mux.HandleFunc("GET /api/import/history", h.APIHistoryList)
+	mux.HandleFunc("POST /api/import/history", h.APIHistoryAnalyze)
+	mux.HandleFunc("GET /api/import/history/{id}", h.APIHistoryGet)
+	mux.HandleFunc("POST /api/import/history/{id}/change/{cid}", h.APIHistoryUpdateChange)
+	mux.HandleFunc("POST /api/import/history/{id}/apply", h.APIHistoryApply)
+	mux.HandleFunc("DELETE /api/import/history/{id}", h.APIHistoryDelete)
+	mux.HandleFunc("GET /api/import/history/{id}/tmdb", h.APIHistoryTMDBSearch)
+	mux.HandleFunc("POST /api/import/history/{id}/resolve", h.APIHistoryResolve)
+	mux.HandleFunc("GET /api/continue-watching/json", h.APIContinueWatchingJSON)
+	mux.HandleFunc("GET /api/upcoming", h.APIUpcomingJSON)
+	mux.HandleFunc("GET /api/timeline/json", h.APITimelineJSON)
+	mux.HandleFunc("GET /api/calendar/json", h.APICalendarJSON)
+	mux.HandleFunc("GET /api/tmdb/search", h.APITMDBSearch)
+	mux.HandleFunc("GET /api/admin", h.APIAdminGet)
+	mux.HandleFunc("POST /api/admin", h.APIAdminSave)
+	mux.HandleFunc("POST /api/admin/invites", h.APIAdminInvite)
+	mux.HandleFunc("DELETE /api/admin/invites/{id}", h.APIAdminRevokeInvite)
+	mux.HandleFunc("POST /api/admin/users/{id}/block", h.APIAdminToggleBlock)
+	mux.HandleFunc("DELETE /api/admin/users/{id}", h.APIAdminDeleteUser)
 
-	// Import
-	mux.HandleFunc("GET /import", h.PageImport)
-	mux.HandleFunc("POST /import", h.HandleImport)
-	mux.HandleFunc("GET /import/history", h.PageHistoryImport)
-	mux.HandleFunc("POST /import/history", h.HandleHistoryAnalyze)
-	mux.HandleFunc("GET /import/history/{id}", h.PageHistoryBatch)
-	mux.HandleFunc("POST /import/history/{id}/change/{cid}/toggle", h.HandleHistoryToggle)
-	mux.HandleFunc("POST /import/history/{id}/change/{cid}/date", h.HandleHistoryEditDate)
-	mux.HandleFunc("POST /import/history/{id}/apply", h.HandleHistoryApply)
-	mux.HandleFunc("POST /import/history/{id}/delete", h.HandleHistoryDelete)
-	mux.HandleFunc("GET /import/history/{id}/tmdb", h.HandleHistoryTMDBSearch)
-	mux.HandleFunc("POST /import/history/{id}/resolve", h.HandleHistoryResolve)
-
-	// Auth
-	mux.HandleFunc("GET /login", h.PageLogin)
-	mux.HandleFunc("POST /login", h.HandleLogin)
-	mux.HandleFunc("GET /register", h.PageRegister)
-	mux.HandleFunc("POST /register", h.HandleRegister)
-	mux.HandleFunc("POST /logout", h.HandleLogout)
-	mux.HandleFunc("GET /forgot-password", h.PageForgotPassword)
-	mux.HandleFunc("POST /forgot-password", h.HandleForgotPassword)
-	mux.HandleFunc("GET /reset-password", h.PageResetPassword)
-	mux.HandleFunc("POST /reset-password", h.HandleResetPassword)
-	mux.HandleFunc("GET /magic-login", h.PageMagicLogin)
-	mux.HandleFunc("POST /magic-login", h.HandleMagicLogin)
-	mux.HandleFunc("GET /auth/magic", h.HandleMagicAuth)
-	mux.HandleFunc("GET /invite", h.PageAcceptInvite)
-	mux.HandleFunc("POST /invite", h.HandleAcceptInvite)
-
-	// Web pages
-	mux.HandleFunc("GET /", h.PageDashboard)
-	mux.HandleFunc("GET /api/continue-watching", h.APIContinueWatching)
-	mux.HandleFunc("GET /shows", h.PageShows)
-	mux.HandleFunc("GET /shows/{id}", h.PageShow)
-	mux.HandleFunc("GET /movies", h.PageMovies)
-	mux.HandleFunc("GET /movies/{id}", h.PageMovie)
-	mux.HandleFunc("GET /stats", h.PageStats)
-	mux.HandleFunc("GET /timeline", h.PageTimeline)
-	mux.HandleFunc("GET /calendar", h.PageCalendar)
-	mux.HandleFunc("GET /api/timeline", h.APITimelineItems)
-	mux.HandleFunc("GET /search", h.PageSearch)
-	mux.HandleFunc("GET /search/results", h.SearchResults)
-	mux.HandleFunc("GET /add", h.PageAddShow)
-	mux.HandleFunc("GET /upcoming", h.PageUpcoming)
-	mux.HandleFunc("GET /settings", h.PageSettings)
-	mux.HandleFunc("POST /settings", h.SaveSettings)
-	mux.HandleFunc("GET /admin", h.PageAdmin)
-	mux.HandleFunc("POST /admin", h.SaveAdmin)
-	mux.HandleFunc("POST /admin/invites", h.AdminInviteUser)
-	mux.HandleFunc("POST /admin/invites/{id}/revoke", h.AdminRevokeInvite)
-	mux.HandleFunc("POST /admin/users/{id}/block", h.AdminToggleUserBlock)
-	mux.HandleFunc("POST /admin/users/{id}/delete", h.AdminDeleteUser)
-
-	// API: Shows
-	mux.HandleFunc("GET /api/shows", h.APIGetShows)
-	mux.HandleFunc("GET /api/shows/{id}", h.APIGetShow)
-	mux.HandleFunc("POST /api/shows/{id}/follow", h.APIToggleFollow)
-	mux.HandleFunc("POST /api/shows/{id}/favorite", h.APIToggleFavorite)
-	mux.HandleFunc("POST /api/shows/{id}/archive", h.APIToggleArchive)
-	mux.HandleFunc("POST /api/shows/{id}/snooze", h.APISnoozeShow)
-
-	// API: Episodes
-	mux.HandleFunc("GET /api/shows/{id}/episodes", h.APIGetEpisodes)
-	mux.HandleFunc("POST /api/shows/{id}/episodes/watched", h.APIMarkEpisodeWatched)
-	mux.HandleFunc("DELETE /api/shows/{id}/episodes/watched", h.APIUnmarkEpisodeWatched)
-	mux.HandleFunc("POST /api/shows/{id}/season/watched", h.APIMarkSeasonWatched)
-	mux.HandleFunc("DELETE /api/shows/{id}/season/watched", h.APIUnmarkSeasonWatched)
-	mux.HandleFunc("POST /api/shows/{id}/episodes/date", h.APISetEpisodeDate)
-
-	// API: Movies
-	mux.HandleFunc("GET /api/movies", h.APIGetMovies)
-	mux.HandleFunc("POST /api/movies/{id}/watched", h.APIMarkMovieWatched)
-	mux.HandleFunc("DELETE /api/movies/{id}/watched", h.APIUnmarkMovieWatched)
-	mux.HandleFunc("POST /api/movies/{id}/date", h.APISetMovieDate)
-
-	// API: Stats
-	mux.HandleFunc("GET /api/stats", h.APIGetStats)
-	mux.HandleFunc("GET /api/stats/history", h.APIGetWatchStats)
-
-	// API: Search
-	mux.HandleFunc("GET /api/search", h.APISearch)
-
-	// API: TMDB
+	// API: TMDB and episode actions used by the SPA
 	mux.HandleFunc("POST /api/shows/{id}/fetch-tmdb", h.APIFetchTMDB)
-	mux.HandleFunc("GET /api/shows/{id}/rematch", h.APIRematchSearch)
-	mux.HandleFunc("POST /api/shows/{id}/relink-tmdb", h.APIRelinkTMDB)
+	mux.HandleFunc("POST /api/shows/{id}/fill-aired", h.APIFillAired)
 	mux.HandleFunc("POST /api/tmdb/fetch-all", h.APIFetchAllTMDB)
 	mux.HandleFunc("POST /api/tmdb/add-show", h.APIAddShowFromTMDB)
 	mux.HandleFunc("POST /api/tmdb/add-movie", h.APIAddMovieFromTMDB)
-	mux.HandleFunc("POST /api/tmdb/refresh-upcoming", h.APIRefreshUpcoming)
-	mux.HandleFunc("POST /api/tmdb/refresh-all", h.APIRefreshAllTMDB)
 
 	// Static files
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
@@ -357,43 +351,93 @@ func main() {
 		w.Header().Set("Content-Type", "application/javascript")
 		http.ServeFile(w, r, "web/static/sw.js")
 	})
-	// Cached images
-	mux.Handle("GET /static/cache/images/", http.StripPrefix("/static/cache/images/", http.FileServer(http.Dir(cacheDir))))
+	// Cached images served from PocketBase filesystem
+	if imgCache != nil {
+		mux.Handle("GET /static/cache/images/", imgCache.Handler())
+	} else {
+		mux.HandleFunc("GET /static/cache/images/", http.NotFound)
+	}
 
 	// API Keys
 	mux.HandleFunc("POST /api/keys", h.APICreateKey)
 	mux.HandleFunc("DELETE /api/keys/{id}", h.APIDeleteKey)
 
-	// MCP endpoint
+	// MCP endpoint (registered as a native PocketBase router route)
 	mcpSrv := mcpserver.New(database, tmdbClient)
-	mux.Handle("POST /mcp", mcpSrv.Handler())
-	mux.Handle("GET /mcp", mcpSrv.Handler())
 
-	log.Printf("Listening on http://localhost%s", *addr)
+	// Mount the existing app routes on PocketBase's router. Specific
+	// PocketBase routes (/api/collections/..., /api/files, ...) take precedence.
+	// Admin UI and admin-only PocketBase APIs are blocked on the public port and
+	// served only by the optional separate admin listener.
+	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		// The default PB installer link points to /_/ on the public port (blocked
+		// here); create the first superuser with watchdog or on the admin port.
+		se.InstallerFunc = nil
+		se.Router.BindFunc(func(e *core.RequestEvent) error {
+			if routeguard.IsAdminPath(e.Request.URL.Path) {
+				return e.NotFoundError("Not found", nil)
+			}
+			return e.Next()
+		})
+		se.Router.Any("/mcp", apis.WrapStdHandler(mcpSrv.Handler())).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
+		handler := securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database)))
+		se.Router.Any("/{path...}", apis.WrapStdHandler(handler)).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId)
+		return se.Next()
+	})
 
-	srv := &http.Server{
-		Addr:         *addr,
-		Handler:      securityHeadersMiddleware(loggingMiddleware(setupMiddleware(mux, database))),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 120 * time.Second, // high for SSE streaming
-		IdleTimeout:  120 * time.Second,
+	// Optional PocketBase admin listener (separate port; not exposed on the
+	// public port). Only PocketBase admin UI/API is served here.
+	var adminSrv *http.Server
+	if strings.TrimSpace(adminAddr) != "" {
+		adminMux, err := newAdminMux(app)
+		if err != nil {
+			log.Fatalf("Failed to build PocketBase admin router: %v", err)
+		}
+		adminSrv = &http.Server{
+			Addr:              adminAddr,
+			Handler:           adminMux,
+			ReadTimeout:       5 * time.Minute,
+			WriteTimeout:      5 * time.Minute,
+			ReadHeaderTimeout: time.Minute,
+		}
+		go func() {
+			log.Printf("PocketBase admin UI listening on %s/_/", adminAddr)
+			if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("PocketBase admin server error: %v", err)
+			}
+		}()
 	}
 
-	// Graceful shutdown
+	if strings.TrimSpace(adminAddr) != "" {
+		log.Printf("Listening on %s (PocketBase admin UI: %s/_)", addr, adminAddr)
+	} else {
+		log.Printf("Listening on %s (PocketBase admin UI disabled)", addr)
+	}
+
+	// Graceful shutdown via PocketBase's terminate hook.
 	go func() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		log.Println("Shutting down...")
-		cancel() // stop background worker
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer shutdownCancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("HTTP shutdown error: %v", err)
+		if adminSrv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = adminSrv.Shutdown(ctx)
+			cancel()
 		}
+		ev := &core.TerminateEvent{App: app}
+		_ = app.OnTerminate().Trigger(ev, func(e *core.TerminateEvent) error {
+			return e.App.ClearBootstrap()
+		})
 	}()
 
-	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+	if err := apis.Serve(app, apis.ServeConfig{
+		HttpAddr:        addr,
+		ShowStartBanner: false,
+		AllowedOrigins:  []string{"*"},
+	}); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
 	log.Println("Server stopped")

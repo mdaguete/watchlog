@@ -1,5 +1,5 @@
 # Go builder stage - always runs on the build host's native platform
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -44,7 +44,7 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.vendor="mdaguete"
 
 # Configuration
-EXPOSE 8080
+EXPOSE 8080 8091
 ENV TMDB_API_KEY=""
 
 # Data volume for SQLite database

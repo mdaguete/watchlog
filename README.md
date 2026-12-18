@@ -1,6 +1,6 @@
 # WatchLog
 
-Personal TV show and movie tracking app. Self-hosted replacement for TVTime, built with Go and SQLite.
+Personal TV show and movie tracking app. Self-hosted replacement for TVTime, built with Go and embedded [PocketBase](https://pocketbase.io/docs/) (Go framework: SQLite collections, auth, REST API, admin UI and cron).
 
 ## Features
 
@@ -18,10 +18,10 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 - **Add new content** — search TMDB and add shows/movies to your library
 - **Upcoming episodes** — see what's airing soon from shows you follow
 - **Statistics** — monthly activity, total watch time, calendar heatmap
-- **Instant search** — search your library with HTMX
+- **Instant search** — search your library with the SPA
 - **i18n** — Spanish and English, auto-detected or user-selected
 - **Multi-user** — each user has their own library and preferences
-- **Dark mode** — system, light, or dark theme per user
+- **Themes** — system, light, dark, or native iOS look per user
 - **MCP server** — AI agent integration with 14 tools and API key auth
 - **Email notifications** — styled HTML emails for magic links and password reset
 - **PWA** — installable on iOS and Android, works like a native app
@@ -29,7 +29,7 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 
 ## Requirements
 
-- Go 1.22+ (uses new mux routing syntax)
+- Go 1.27+ (PocketBase v0.43+ and Go 1.22+ mux routing)
 - [Optional] Nix (for development shell)
 - [Optional] Docker (for containerized deployment)
 - [Optional] GoReleaser (for creating releases)
@@ -48,7 +48,9 @@ docker run -d \
   watchlog
 ```
 
-The database is automatically created at `/data/watchlog.db` on first run.
+The PocketBase database is automatically created at `/data/data.db` on first run. If a legacy `/data/watchlog.db` exists, it is imported automatically into PocketBase collections on startup.
+
+The PocketBase admin dashboard is served on a **separate optional port** (`-admin-addr`, default `:8091`) and is blocked on the public port. Publish it only if needed (`-p 8091:8091` in Docker), or use an SSH tunnel. Create a superuser with `watchdog --datadir /data superuser-create <email> <password>`. See [docs/admin.md](docs/admin.md).
 
 ### With Make (development)
 
@@ -88,6 +90,36 @@ The server automatically loads `.env` on startup (godotenv). All settings are pe
 | `TMDB_API_KEY` | Optional | TMDB API key for metadata |
 | `SMTP_URL` | Optional | SMTP connection for magic links and password recovery |
 | `WATCHLOG_URL` | Optional | Public URL for email links |
+| `S3_ENABLED` | Optional | `true` enables PocketBase S3 file **and native backup** storage at startup; `false` disables both; unset keeps DB settings |
+| `S3_BUCKET` | With S3 | S3 bucket name |
+| `S3_REGION` | With S3 | S3 region |
+| `S3_ENDPOINT` | With S3 | S3 endpoint URL or host |
+| `S3_ACCESS_KEY` | With S3 | S3 access key |
+| `S3_SECRET` | With S3 | S3 secret key |
+| `S3_FORCE_PATH_STYLE` | Optional | `true` enables path-style S3 addressing (MinIO, Ceph, etc.) |
+| `BACKUP_CRON` | Optional | Native PocketBase auto backup schedule (default `0 4 * * *`); `off`/`disabled` disables it |
+| `BACKUP_KEEP` | Optional | Number of native auto backups kept (default `7`) |
+
+Example S3 configuration (works on the first start, before any local files are written):
+
+```env
+S3_ENABLED=true
+S3_BUCKET=watchlog-files
+S3_REGION=eu-west-1
+S3_ENDPOINT=https://s3.eu-west-1.amazonaws.com
+S3_ACCESS_KEY=your-access-key
+S3_SECRET=your-secret-key
+S3_FORCE_PATH_STYLE=false
+```
+
+See [docs/storage.md](docs/storage.md) for the full S3 variable reference, AWS/MinIO examples,
+Docker usage and migration behaviour. The same S3 configuration is also used for PocketBase's
+**native auto backups** (`Settings → Backups`), scheduled daily at 04:00 (`BACKUP_CRON`) and keeping
+the last 7 backups (`BACKUP_KEEP`) by default; they are managed/restored from the PocketBase admin
+(`:8091/_/` → Backups). In short: WatchLog migrates its local image cache
+(`<datadir>/storage/cache/images` and legacy `<datadir>/cache/images`) to S3 on startup;
+PocketBase does not migrate arbitrary collection files between local storage and S3, and the image
+cache is disposable and regenerated on demand if needed.
 
 ### Getting a TMDB API Key
 
@@ -172,19 +204,22 @@ curl -X POST http://localhost:8080/api/tmdb/fetch-all
 ## Project Structure
 
 ```
-cmd/server/          Web server (API + HTMX frontend)
-internal/db/         SQLite with WAL, auto-migrations
+cmd/server/          Web server (API + SPA + PocketBase)
+internal/db/         PocketBase-backed data repository + legacy watchlog.db importer
+internal/pbapp/      Embedded PocketBase app bootstrap + native record hooks
+internal/pbmigrations/ PocketBase Go migrations (collections + API rules)
 internal/models/     Domain models
-internal/handlers/   HTTP handlers (API + pages)
+internal/handlers/   HTTP handlers (SPA JSON API)
+web/spa/             SPA frontend (PocketBase JS SDK, hash router)
 internal/i18n/       Internationalization (ES/EN)
 internal/importer/   CSV import logic (TVTime)
 internal/tmdb/       TMDB API client
-internal/auth/       Password hashing, sessions, cookies
+internal/auth/       Password hashing, PocketBase auth tokens, cookies
 internal/mail/       SMTP email sending
 internal/ratelimit/  Login rate limiting
 internal/cache/      Disk image cache
 internal/worker/     Background workers (upcoming episodes)
-web/templates/       HTML templates (HTMX + Tailwind)
+web/spa/             SPA frontend (PocketBase JS SDK + Tailwind)
 web/static/          Static assets
 ```
 
@@ -203,15 +238,16 @@ GoReleaser builds for linux/darwin × amd64/arm64 and includes web templates in 
 
 ## Tech Stack
 
-- **Backend**: Go (stdlib `net/http`, no frameworks)
-- **Database**: SQLite with WAL mode
-- **Frontend**: HTML + HTMX + Tailwind CSS (CDN)
+- **Backend**: Go + embedded PocketBase (Go framework: router, collections, REST API, admin UI, cron)
+- **Database**: PocketBase SQLite (`data.db`) with WAL mode
+- **Frontend**: SPA with PocketBase JS SDK + Tailwind CSS (CDN) covering setup, auth, imports, settings/admin and realtime updates
 - **Design**: Minimalist editorial style
 - **Metadata**: TMDB API v3
 - **Build**: Make + GoReleaser
 - **Container**: Distroless (nonroot)
 - **Dev**: Nix flake (devShell)
-- **Auth**: bcrypt password hashing, cookie sessions
+- **Auth**: PocketBase auth collection (bcrypt passwords, JWT auth tokens), cookie session
+- **Email**: PocketBase native mailer (`app.NewMailClient`), SMTP migrated from legacy settings on startup
 - **i18n**: Spanish/English with browser detection + user preference
 
 ## License

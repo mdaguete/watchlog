@@ -8,54 +8,45 @@ import (
 	"time"
 )
 
-// mockSessionDB is an in-memory implementation of SessionDB for testing.
-type mockSessionDB struct {
-	mu       sync.Mutex
-	sessions map[string]mockSession
+// mockTokenStore is an in-memory implementation of TokenStore for testing.
+type mockTokenStore struct {
+	mu     sync.Mutex
+	tokens map[string]mockToken
+	next   int
 }
 
-type mockSession struct {
+type mockToken struct {
 	userID    int64
 	expiresAt time.Time
 }
 
-func newMockDB() *mockSessionDB {
-	return &mockSessionDB{sessions: make(map[string]mockSession)}
+func newMockDB() *mockTokenStore {
+	return &mockTokenStore{tokens: make(map[string]mockToken)}
 }
 
-func (m *mockSessionDB) CreateSession(token string, userID int64, expiresAt time.Time) error {
+func (m *mockTokenStore) CreateAuthToken(userID int64) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sessions[token] = mockSession{userID: userID, expiresAt: expiresAt}
-	return nil
+	m.next++
+	token := "mock-token-" + time.Now().Format("150405.000000000") + "-" + string(rune('a'+m.next%26))
+	m.tokens[token] = mockToken{userID: userID, expiresAt: time.Now().Add(time.Hour)}
+	return token, nil
 }
 
-func (m *mockSessionDB) GetSession(token string) (int64, bool) {
+func (m *mockTokenStore) ValidateAuthToken(token string) (int64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s, ok := m.sessions[token]
-	if !ok || time.Now().After(s.expiresAt) {
+	t, ok := m.tokens[token]
+	if !ok || time.Now().After(t.expiresAt) {
 		return 0, false
 	}
-	return s.userID, true
+	return t.userID, true
 }
 
-func (m *mockSessionDB) DeleteSession(token string) error {
+func (m *mockTokenStore) DeleteAuthToken(token string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.sessions, token)
-	return nil
-}
-
-func (m *mockSessionDB) CleanExpiredSessions() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	now := time.Now()
-	for token, s := range m.sessions {
-		if now.After(s.expiresAt) {
-			delete(m.sessions, token)
-		}
-	}
+	delete(m.tokens, token)
 	return nil
 }
 
@@ -125,10 +116,9 @@ func TestSessionStore_ExpiredSession(t *testing.T) {
 	mdb := newMockDB()
 	store := NewSessionStore(mdb)
 
-	// Insert an already-expired session directly into the mock
 	token := "expired-token"
 	mdb.mu.Lock()
-	mdb.sessions[token] = mockSession{
+	mdb.tokens[token] = mockToken{
 		userID:    99,
 		expiresAt: time.Now().Add(-1 * time.Hour),
 	}
@@ -209,7 +199,6 @@ func TestGenerateToken(t *testing.T) {
 		t.Errorf("GenerateToken length = %d, want 64", len(token))
 	}
 
-	// Tokens should be unique
 	token2 := GenerateToken()
 	if token == token2 {
 		t.Error("GenerateToken produced duplicate tokens")

@@ -15,7 +15,7 @@ func TestGetUserMoviesSorted_BareWatchedAt(t *testing.T) {
 	uid, _ := db.CreateUser("u", "h")
 	mid, _ := db.UpsertMovie(models.Movie{ExternalID: "m1", Name: "Titanic"})
 	// Insert a watched row with a bare (non-RFC3339) datetime, bypassing helpers.
-	if _, err := db.conn.Exec("INSERT INTO user_movies (user_id, movie_id, watched_at) VALUES (?, ?, ?)", uid, mid, "1997-12-19 20:00:00"); err != nil {
+	if _, err := db.conn.Exec("INSERT INTO user_movies (id, user_id, movie_id, watched_at) VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM user_movies), ?, ?, ?)", uid, mid, "1997-12-19 20:00:00"); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	movies, err := db.GetUserMoviesSorted(uid, "recent")

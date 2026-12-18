@@ -143,6 +143,11 @@ var translations = map[string]map[string]string{
 	"search.movie":         {"es": "Película", "en": "Movie"},
 	"detail.available_on":  {"es": "Disponible en", "en": "Available on"},
 	"detail.view_on_tmdb":  {"es": "Ver en TMDB", "en": "View on TMDB"},
+	"show.fill_aired":       {"es": "Marcar emitidos como vistos", "en": "Mark aired episodes as watched"},
+	"show.fill_aired_help":  {"es": "Marca los episodios que faltan como vistos, con la fecha derivada de los episodios ya vistos de esa temporada (o la fecha de emisión si no hay ninguno visto). Corrige series que aparecen sin ver por diferencias de numeración. Si faltan los detalles, se obtienen de TMDB. No modifica los ya vistos; crea copia de seguridad antes.", "en": "Marks missing episodes as watched, dated from the episodes already watched in that season (or the air date if none are). Fixes shows that appear unwatched due to numbering mismatches. Missing details are fetched from TMDB. Won't touch episodes already watched; makes a backup first."},
+	"show.fill_aired_confirm": {"es": "¿Marcar los episodios emitidos como vistos?", "en": "Mark aired episodes as watched?"},
+	"show.fill_aired_done":   {"es": "✓ Episodios marcados:", "en": "✓ Episodes marked:"},
+	"show.fill_aired_none":   {"es": "✓ Nada que corregir", "en": "✓ Nothing to fix"},
 	"settings.tmdb_region":      {"es": "Región de plataformas (código país)", "en": "Providers region (country code)"},
 	"settings.tmdb_region_help": {"es": "Código ISO de 2 letras (p.ej. ES, US) para mostrar en qué plataformas está disponible cada título.", "en": "Two-letter ISO country code (e.g. ES, US) used to show where each title streams."},
 	"search.searching":   {"es": "Buscando...", "en": "Searching..."},
@@ -283,6 +288,9 @@ var translations = map[string]map[string]string{
 	"admin.users_no_pending":    {"es": "No hay invitaciones pendientes", "en": "No pending invitations"},
 	"admin.users_revoke":        {"es": "Revocar", "en": "Revoke"},
 	"admin.users_registered":    {"es": "Usuarios registrados", "en": "Registered users"},
+	"admin.users_shows":         {"es": "series", "en": "shows"},
+	"admin.users_movies":        {"es": "películas", "en": "movies"},
+	"admin.users_episodes":      {"es": "episodios", "en": "episodes"},
 
 	// Invitation acceptance page
 	"invite.title":            {"es": "Completa tu cuenta", "en": "Complete your account"},
