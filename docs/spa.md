@@ -44,6 +44,17 @@ Legacy Go-template + HTMX pages/handlers and `web/templates/` have been removed;
 The legacy HTMX page routes and handlers/templates have been removed from `cmd/server/main.go`
 and `internal/handlers`; the SPA handles setup, auth, imports, settings and admin.
 
+## Themes
+
+Settings → Theme offers `system`, `light`, `dark` and **`ios`**. The `ios` theme applies a native
+iOS "Liquid Glass" look (SF system typography, soft gradient wallpaper, translucent layered glass
+cards with frosted blur/saturation, specular edges, floating glass controls, gradient iOS blue
+buttons, frosted sticky navigation bar, rounded bottom-sheet mobile nav and safe-area padding)
+and follows the system light/dark appearance. It is stored in `users.theme` and applied via the
+`theme-ios` class in `web/spa/styles.css`; `index.html` applies it before first paint from
+`localStorage`. SPA assets are served with `Cache-Control: no-cache` and versioned query strings
+to avoid stale CSS/JS after updates.
+
 ## Native PocketBase usage
 
 ### Auth (PB JS SDK)

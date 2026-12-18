@@ -204,7 +204,11 @@ func main() {
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "web/spa/index.html")
 	})
-	mux.Handle("GET /spa/", http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa"))))
+	spaFS := http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa")))
+	mux.Handle("GET /spa/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		spaFS.ServeHTTP(w, r)
+	}))
 	mux.HandleFunc("GET /api/status", h.APIStatus)
 	mux.HandleFunc("POST /api/setup", h.APISetup)
 	mux.HandleFunc("POST /api/magic-login", h.APIMagicLogin)

@@ -55,7 +55,7 @@ const I18N = {
         upcoming_empty: 'No hay próximos episodios.', air_date: 'Emisión',
         search_placeholder: 'Buscar series y películas…', local_results: 'En tu biblioteca',
         tmdb_results: 'Resultados TMDB', add: 'Añadir', add_show: 'Añadir serie', add_movie: 'Añadir película',
-        language: 'Idioma', theme: 'Tema', region: 'Región', system: 'Sistema', light: 'Claro', dark: 'Oscuro',
+        language: 'Idioma', theme: 'Tema', region: 'Región', system: 'Sistema', light: 'Claro', dark: 'Oscuro', ios: 'iOS',
         api_keys: 'API Keys (MCP)', key_name: 'Nombre', scopes: 'Permisos', create_key: 'Crear key',
         delete: 'Eliminar', copy_now: 'Copia esta key ahora (no se volverá a mostrar)',
         magic_login: 'Login por magic link', forgot_password: 'Recuperar contraseña',
@@ -92,7 +92,7 @@ const I18N = {
         upcoming_empty: 'No upcoming episodes.', air_date: 'Air date',
         search_placeholder: 'Search shows and movies…', local_results: 'In your library',
         tmdb_results: 'TMDB results', add: 'Add', add_show: 'Add show', add_movie: 'Add movie',
-        language: 'Language', theme: 'Theme', region: 'Region', system: 'System', light: 'Light', dark: 'Dark',
+        language: 'Language', theme: 'Theme', region: 'Region', system: 'System', light: 'Light', dark: 'Dark', ios: 'iOS',
         api_keys: 'API Keys (MCP)', key_name: 'Name', scopes: 'Scopes', create_key: 'Create key',
         delete: 'Delete', copy_now: 'Copy this key now (it won\'t be shown again)',
         magic_login: 'Magic link login', forgot_password: 'Forgot password',
@@ -151,8 +151,10 @@ function toast(msg) {
 
 function applyTheme(theme) {
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const dark = theme === 'dark' || (theme !== 'light' && (theme === 'system' || !theme) && prefersDark);
+    const isIOS = theme === 'ios';
+    const dark = theme === 'dark' || ((theme === 'system' || isIOS || !theme) && prefersDark);
     document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.classList.toggle('theme-ios', isIOS);
     if (theme) localStorage.setItem('wl_theme', theme);
 }
 
@@ -1096,6 +1098,7 @@ async function renderSettings() {
                     <option value="system" ${me.theme === 'system' ? 'selected' : ''}>${esc(t('system'))}</option>
                     <option value="light" ${me.theme === 'light' ? 'selected' : ''}>${esc(t('light'))}</option>
                     <option value="dark" ${me.theme === 'dark' ? 'selected' : ''}>${esc(t('dark'))}</option>
+                    <option value="ios" ${me.theme === 'ios' ? 'selected' : ''}>${esc(t('ios'))}</option>
                 </select>
             </label>
             <label class="text-xs uppercase tracking-widest text-wl-gray">${esc(t('region'))}
