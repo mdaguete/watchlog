@@ -18,7 +18,7 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 - **Add new content** — search TMDB and add shows/movies to your library
 - **Upcoming episodes** — see what's airing soon from shows you follow
 - **Statistics** — monthly activity, total watch time, calendar heatmap
-- **Instant search** — search your library with HTMX
+- **Instant search** — search your library with the SPA
 - **i18n** — Spanish and English, auto-detected or user-selected
 - **Multi-user** — each user has their own library and preferences
 - **Dark mode** — system, light, or dark theme per user
@@ -174,12 +174,12 @@ curl -X POST http://localhost:8080/api/tmdb/fetch-all
 ## Project Structure
 
 ```
-cmd/server/          Web server (API + HTMX frontend)
+cmd/server/          Web server (API + SPA + PocketBase)
 internal/db/         PocketBase-backed data repository + legacy watchlog.db importer
 internal/pbapp/      Embedded PocketBase app bootstrap + native record hooks
 internal/pbmigrations/ PocketBase Go migrations (collections + API rules)
 internal/models/     Domain models
-internal/handlers/   HTTP handlers (SPA JSON API + legacy HTMX pages)
+internal/handlers/   HTTP handlers (SPA JSON API)
 web/spa/             SPA frontend (PocketBase JS SDK, hash router)
 internal/i18n/       Internationalization (ES/EN)
 internal/importer/   CSV import logic (TVTime)
@@ -189,7 +189,7 @@ internal/mail/       SMTP email sending
 internal/ratelimit/  Login rate limiting
 internal/cache/      Disk image cache
 internal/worker/     Background workers (upcoming episodes)
-web/templates/       HTML templates (HTMX + Tailwind)
+web/spa/             SPA frontend (PocketBase JS SDK + Tailwind)
 web/static/          Static assets
 ```
 

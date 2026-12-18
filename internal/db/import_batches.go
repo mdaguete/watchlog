@@ -4,6 +4,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // ImportBatch is one viewing-history upload pending review/application.
@@ -42,38 +45,54 @@ type ImportChange struct {
 
 // CreateImportBatch inserts a new batch and returns its id.
 func (db *DB) CreateImportBatch(userID int64, source, filename string, entries, seriesMatched int, unmatched []string) (int64, error) {
-	var id int64
-	err := db.conn.QueryRow(
-		`INSERT INTO import_batches (id, user_id, source, filename, status, entries, series_matched, unmatched_series, created_at, applied_at)
-		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_batches), ?, ?, ?, 'pending', ?, ?, ?, ?, '') RETURNING id`,
-		userID, source, filename, entries, seriesMatched, strings.Join(unmatched, "\n"), time.Now().UTC().Format(time.RFC3339)).Scan(&id)
+	rec, err := db.newRecord("import_batches")
 	if err != nil {
 		return 0, err
 	}
-	return id, nil
+	rec.Set("user_id", idStr(userID))
+	rec.Set("source", source)
+	rec.Set("filename", filename)
+	rec.Set("status", "pending")
+	rec.Set("entries", entries)
+	rec.Set("series_matched", seriesMatched)
+	rec.Set("unmatched_series", strings.Join(unmatched, "\n"))
+	rec.Set("created_at", time.Now().UTC().Format(time.RFC3339))
+	rec.Set("applied_at", "")
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
+}
+
+func saveImportChanges(app core.App, batchID int64, changes []ImportChange, applied bool) error {
+	return app.RunInTransaction(func(txApp core.App) error {
+		for _, c := range changes {
+			rec, err := newRecordWithID(txApp, "import_changes")
+			if err != nil {
+				return err
+			}
+			rec.Set("batch_id", idStr(batchID))
+			rec.Set("type", c.Type)
+			rec.Set("target_id", c.TargetID)
+			rec.Set("title", c.Title)
+			rec.Set("season", c.Season)
+			rec.Set("episode", c.Episode)
+			rec.Set("netflix_title", c.NetflixTitle)
+			rec.Set("current_date", c.CurrentDate)
+			rec.Set("new_date", c.NewDate)
+			rec.Set("selected", true)
+			rec.Set("applied", applied)
+			if err := txApp.Save(rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AddImportChanges bulk-inserts the proposed changes for a batch.
 func (db *DB) AddImportChanges(batchID int64, changes []ImportChange) error {
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return err
-	}
-	stmt, err := tx.Prepare(
-		`INSERT INTO import_changes (id, batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
-		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_changes), ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-	for _, c := range changes {
-		if _, err := stmt.Exec(batchID, c.Type, c.TargetID, c.Title, c.Season, c.Episode, c.NetflixTitle, c.CurrentDate, c.NewDate); err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-	return tx.Commit()
+	return saveImportChanges(db.app, batchID, changes, false)
 }
 
 // AddImportChangesApplied bulk-inserts changes already applied (selected+applied).
@@ -81,25 +100,7 @@ func (db *DB) AddImportChangesApplied(batchID int64, changes []ImportChange) err
 	if len(changes) == 0 {
 		return nil
 	}
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return err
-	}
-	stmt, err := tx.Prepare(
-		`INSERT INTO import_changes (id, batch_id, type, target_id, title, season, episode, netflix_title, current_date, new_date, selected, applied)
-		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_changes), ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-	for _, c := range changes {
-		if _, err := stmt.Exec(batchID, c.Type, c.TargetID, c.Title, c.Season, c.Episode, c.NetflixTitle, c.CurrentDate, c.NewDate); err != nil {
-			tx.Rollback()
-			return err
-		}
-	}
-	return tx.Commit()
+	return saveImportChanges(db.app, batchID, changes, true)
 }
 
 func scanBatchCounts(db *DB, b *ImportBatch) {
@@ -214,50 +215,92 @@ func (db *DB) GetImportChange(batchID, changeID int64) (ImportChange, error) {
 	return c, err
 }
 
+func (db *DB) findImportChange(batchID, changeID int64) (*core.Record, error) {
+	return db.app.FindFirstRecordByFilter("import_changes",
+		"id = {:id} && batch_id = {:b}",
+		dbx.Params{"id": idStr(changeID), "b": idStr(batchID)})
+}
+
 // SetImportChangeSelected toggles a change's selected flag (scoped to batch).
 func (db *DB) SetImportChangeSelected(batchID, changeID int64, selected bool) error {
-	v := 0
-	if selected {
-		v = 1
+	if err := db.conn.Ping(); err != nil {
+		return err
 	}
-	_, err := db.conn.Exec(`UPDATE import_changes SET selected = ? WHERE id = ? AND batch_id = ?`, v, changeID, batchID)
-	return err
+	rec, err := db.findImportChange(batchID, changeID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("selected", selected)
+	return db.app.Save(rec)
 }
 
 // UpdateImportChangeDate sets a change's new_date (scoped to batch).
 func (db *DB) UpdateImportChangeDate(batchID, changeID int64, newDate string) error {
-	_, err := db.conn.Exec(`UPDATE import_changes SET new_date = ? WHERE id = ? AND batch_id = ?`, newDate, changeID, batchID)
-	return err
+	rec, err := db.findImportChange(batchID, changeID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("new_date", newDate)
+	return db.app.Save(rec)
 }
 
 // MarkImportChangeApplied flags a change as applied.
 func (db *DB) MarkImportChangeApplied(batchID, changeID int64) error {
-	_, err := db.conn.Exec(`UPDATE import_changes SET applied = 1 WHERE id = ? AND batch_id = ?`, changeID, batchID)
-	return err
+	rec, err := db.findImportChange(batchID, changeID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("applied", true)
+	return db.app.Save(rec)
 }
 
 // SetImportBatchStatus updates a batch status (and applied_at when applied).
 func (db *DB) SetImportBatchStatus(id int64, status string) error {
-	if status == "applied" {
-		_, err := db.conn.Exec(`UPDATE import_batches SET status = ?, applied_at = ? WHERE id = ?`,
-			status, time.Now().UTC().Format(time.RFC3339), id)
+	rec, err := db.app.FindRecordById("import_batches", idStr(id))
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
 		return err
 	}
-	_, err := db.conn.Exec(`UPDATE import_batches SET status = ? WHERE id = ?`, status, id)
-	return err
+	rec.Set("status", status)
+	if status == "applied" {
+		rec.Set("applied_at", time.Now().UTC().Format(time.RFC3339))
+	}
+	return db.app.Save(rec)
 }
 
 // DeleteImportBatch removes a batch and its changes (FK cascade).
 func (db *DB) DeleteImportBatch(id, userID int64) error {
-	// Ensure the batch belongs to the user before removing children.
-	var owner int64
-	if err := db.conn.QueryRow(`SELECT user_id FROM import_batches WHERE id = ?`, id).Scan(&owner); err != nil || owner != userID {
+	rec, err := db.app.FindRecordById("import_batches", idStr(id))
+	if err != nil {
 		return nil
 	}
-	db.conn.Exec(`DELETE FROM import_changes WHERE batch_id = ?`, id)
-	db.conn.Exec(`DELETE FROM import_unmatched WHERE batch_id = ?`, id)
-	_, err := db.conn.Exec(`DELETE FROM import_batches WHERE id = ? AND user_id = ?`, id, userID)
-	return err
+	if rec.GetString("user_id") != idStr(userID) {
+		return nil
+	}
+	if recs, err := db.app.FindRecordsByFilter("import_changes",
+		"batch_id = {:b}", "", 0, 0, dbx.Params{"b": idStr(id)}); err == nil {
+		for _, child := range recs {
+			_ = db.app.Delete(child)
+		}
+	}
+	if recs, err := db.app.FindRecordsByFilter("import_unmatched",
+		"batch_id = {:b}", "", 0, 0, dbx.Params{"b": idStr(id)}); err == nil {
+		for _, child := range recs {
+			_ = db.app.Delete(child)
+		}
+	}
+	return db.app.Delete(rec)
 }
 
 // UnmatchedEntry is one Netflix row whose series/movie is not in the library.
@@ -289,25 +332,25 @@ func (db *DB) AddImportUnmatched(batchID int64, entries []UnmatchedEntry) error 
 	if len(entries) == 0 {
 		return nil
 	}
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return err
-	}
-	stmt, err := tx.Prepare(
-		`INSERT INTO import_unmatched (id, batch_id, kind, netflix_name, season, netflix_episode, watched_date, resolved)
-		 VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM import_unmatched), ?, ?, ?, ?, ?, ?, 0)`)
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-	for _, e := range entries {
-		if _, err := stmt.Exec(batchID, e.Kind, e.NetflixName, e.Season, e.NetflixEp, e.WatchedDate); err != nil {
-			tx.Rollback()
-			return err
+	return db.app.RunInTransaction(func(txApp core.App) error {
+		for _, e := range entries {
+			rec, err := newRecordWithID(txApp, "import_unmatched")
+			if err != nil {
+				return err
+			}
+			rec.Set("batch_id", idStr(batchID))
+			rec.Set("kind", e.Kind)
+			rec.Set("netflix_name", e.NetflixName)
+			rec.Set("season", e.Season)
+			rec.Set("netflix_episode", e.NetflixEp)
+			rec.Set("watched_date", e.WatchedDate)
+			rec.Set("resolved", false)
+			if err := txApp.Save(rec); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // ListUnmatchedGroups returns distinct unresolved names for a batch, enriched
@@ -398,8 +441,19 @@ func (db *DB) ListUnmatchedEntries(batchID int64, name string) ([]UnmatchedEntry
 
 // MarkUnmatchedResolved flags all entries of a batch+name as resolved.
 func (db *DB) MarkUnmatchedResolved(batchID int64, name string) error {
-	_, err := db.conn.Exec(`UPDATE import_unmatched SET resolved = 1 WHERE batch_id = ? AND netflix_name = ?`, batchID, name)
-	return err
+	recs, err := db.app.FindRecordsByFilter("import_unmatched",
+		"batch_id = {:b} && netflix_name = {:n}", "", 0, 0,
+		dbx.Params{"b": idStr(batchID), "n": name})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		rec.Set("resolved", true)
+		if err := db.app.Save(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CountUnmatchedGroups returns the number of distinct unresolved names.

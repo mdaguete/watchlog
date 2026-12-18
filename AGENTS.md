@@ -24,8 +24,8 @@ WatchLog is a self-hosted replacement for TVTime. Multi-user TV show and movie t
 - **Go monolith**: single binary (HTTP server + API + frontend), embedded PocketBase v0.43+ (Go framework) for collections, auth, REST API, admin UI (`/_/`) and cron
 - **Database**: PocketBase `data.db` (SQLite WAL, pure Go driver, no CGO). Domain collections are defined by PocketBase Go migrations in `internal/pbmigrations`; numeric string record IDs preserve the legacy int64 IDs
 - **Legacy data**: `watchlog.db` is auto-imported into PocketBase collections on first start (`internal/db/legacy.go`)
-- **Frontend**: SPA in `web/spa/` using the PocketBase JS SDK (vendored) + Tailwind CDN, hash router, no build step. Legacy HTMX/Go-template pages remain in `web/templates/` and are still served at their old paths for compatibility (setup, magic link, imports, old admin).
-- **Templates**: `{{template "head" .}}` / `{{template "foot" .}}` (NOT layout/content pattern) — legacy pages only
+- **Frontend**: SPA in `web/spa/` using the PocketBase JS SDK (vendored) + Tailwind CDN, hash router, no build step. Legacy HTMX templates and page handlers have been removed.
+- **Templates**: none — all UI is in `web/spa/` (Go HTML templates removed)
 - **Auth**: PocketBase `users` auth collection; SPA uses `authWithPassword`/`create` from the JS SDK and sends the PB token as `Authorization: Bearer` (legacy cookie `watchlog_session` still accepted). Go hooks enforce blocked users/registration/password-login settings.
 - **Collection rules + hooks**: per-user collection rules allow the SPA SDK direct access (`user_id = @request.auth.id`); episode/movie hooks update counters, auto-archive and watch stats. See `internal/pbapp/hooks.go`, `internal/pbmigrations/rules.go`, `docs/spa.md`.
 
@@ -64,7 +64,7 @@ WatchLog is a self-hosted replacement for TVTime. Multi-user TV show and movie t
 | `internal/mail/pocketbase.go` | Sync SMTP to PocketBase settings + send via PocketBase mailer |
 | `internal/worker/upcoming.go` | Background worker (upcoming episodes) |
 | `internal/mcp/server.go` | MCP server + auth |
-| `web/templates/layout.html` | `head` and `foot` partials |
+| `web/spa/` | SPA shell, app.js, styles, PocketBase JS SDK |
 | `Dockerfile` | Multi-stage distroless container |
 | `.goreleaser.yaml` | Release builds (linux/darwin × amd64/arm64) |
 | `Makefile` | Dev commands, build, release |
@@ -96,7 +96,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 |----------|--------|
 | [docs/database.md](docs/database.md) | Schema, migrations, deadlock rules, backup, post-migration refresh, CSV importer |
 | [docs/spa.md](docs/spa.md) | SPA frontend, PocketBase JS SDK, collection rules, hooks, JSON API |
-| [docs/frontend.md](docs/frontend.md) | Legacy HTMX templates, dark mode, PWA, i18n, design decisions, pages |
+| [docs/frontend.md](docs/frontend.md) | Historical frontend/design notes (HTMX pages removed; SPA in docs/spa.md) |
 | [docs/tmdb.md](docs/tmdb.md) | API client, fetch/refresh operations, episode details, search, worker |
 | [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
 | [docs/testing.md](docs/testing.md) | Test suites, commands and current coverage |

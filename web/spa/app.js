@@ -8,7 +8,7 @@ let rtSubs = [];
 let rtTimer = null;
 async function startRealtime() {
     if (rtSubs.length || !state.me) return;
-    for (const col of ['episodes', 'user_movies', 'user_shows']) {
+    for (const col of ['episodes', 'user_movies', 'user_shows', 'shows', 'movies', 'season_episodes', 'episode_details', 'upcoming_cache']) {
         try {
             await pb.collection(col).subscribe('*', () => {
                 if (['/settings', '/search', '/admin'].includes(state.route.path)) return;
@@ -638,7 +638,7 @@ async function getDashboardStats() {
     try {
         return await pb.collection('dashboard_stats').getFirstListItem(`user_id = "${uid}"`);
     } catch {
-        return await api('/api/stats');
+        return { total_shows: 0, followed_shows: 0, total_episodes: 0, total_movies: 0, total_runtime: 0 };
     }
 }
 
@@ -915,7 +915,7 @@ async function renderStats() {
     try {
         history = await pb.collection('watch_stats').getFullList({ filter: `user_id = "${uid}"`, sort: 'period' });
     } catch {
-        history = await api('/api/stats/history');
+        history = [];
     }
     const max = Math.max(1, ...history.map(h => h.count || 0));
     const rows = history.map(h => {
@@ -1016,7 +1016,15 @@ function localDate(d) {
 }
 
 async function renderUpcoming() {
-    const items = await api('/api/upcoming');
+    let items = [];
+    try {
+        items = await pb.collection('upcoming_items').getFullList({
+            filter: `user_id = "${String(state.me.id)}"`,
+            sort: 'air_date',
+        });
+    } catch {
+        items = await api('/api/upcoming');
+    }
     setPage(`<h1 class="text-2xl font-serif mb-6">${esc(t('upcoming'))}</h1>
     ${items.length ? `<div class="space-y-4">${items.map(it => `
         <a href="#/shows/${esc(it.show_id)}" class="block border border-wl-border p-4 grid grid-cols-[60px_1fr_auto] gap-4 items-center hover:border-black">

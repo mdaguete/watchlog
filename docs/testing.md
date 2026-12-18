@@ -20,20 +20,20 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 
 ## Current coverage
 
-**Total: 98.2% of statements** (all internal packages >= 95%).
+**Total: 98.0% of statements** (all internal packages >= 95%).
 
 | Package | Coverage |
 |---------|----------|
-| `internal/handlers` | 99.3% |
-| `internal/db` | 98.2% |
+| `internal/handlers` | 98.4% |
+| `internal/db` | 98.7% |
 | `internal/cache` | 98.1% |
 | `internal/importer` | 95.8% |
 | `internal/mcp` | 99.3% |
 | `internal/mail` | 99.3% |
 | `internal/worker` | 97.5% |
-| `internal/pbapp` | 96.1% |
-| `internal/pbmigrations` | 96.6% |
-| `internal/auth` | 95.8% |
+| `internal/pbapp` | 95.3% |
+| `internal/pbmigrations` | 96.3% |
+| `internal/auth` | 97.1% |
 | `internal/tmdb` | 99.3% |
 | `internal/i18n` | 100.0% |
 | `internal/ratelimit` | 95.2% |
@@ -49,8 +49,8 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 - `internal/pbmigrations/*_test.go`: migrations create collections/views/rules/template, down
   migrations, helper lookups, error paths.
 - `internal/handlers/*_test.go`: SPA JSON API (status/me/dashboard/timeline/calendar/upcoming/search,
-  setup, magic link, invitations, imports, admin), legacy API/page handlers, TMDB handlers with a fake
-  TMDB server, SSE import, error/HX branches.
+  setup, magic link, invitations, imports, admin), TMDB handlers with a fake TMDB server, error
+  branches. Legacy HTMX handlers/templates/tests have been removed.
 - `internal/mail/*_test.go`: PocketBase SMTP sync + native mailer send (hook intercepted), plain SMTP
   send with a fake SMTP server, TLS/STARTTLS and error paths.
 - `internal/tmdb/client_test.go`, `extra_test.go`: all TMDB client methods with an `httptest` fake API.
@@ -65,7 +65,5 @@ bun build web/spa/app.js --outfile /tmp/app-check.js --external '/spa/pocketbase
 
 ## Legacy HTMX cleanup
 
-The duplicate legacy Netflix-history HTMX handlers (`internal/handlers/history_import.go` and
-`history_reconcile.go` handler methods) were removed; the SPA JSON equivalents live in
-`internal/handlers/spa_import.go`. Legacy templates/handlers still used by existing API compatibility
-tests remain in the repository but are not mounted as page routes.
+All legacy HTML templates (`web/templates/`), page/form handlers and old HX/HTML API routes have
+been removed. The SPA JSON equivalents live in `internal/handlers/spa_api.go` and `spa_import.go`.

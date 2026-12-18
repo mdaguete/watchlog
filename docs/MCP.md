@@ -1,6 +1,8 @@
 # MCP Integration
 
 WatchLog exposes a [Model Context Protocol](https://modelcontextprotocol.io/) server for AI agent integration.
+The endpoint is registered as a native PocketBase router route (`/mcp`) and authenticates with
+WatchLog API keys stored (hashed, SHA-256) in the PocketBase `api_keys` collection with scopes.
 
 ## Setup
 

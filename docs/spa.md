@@ -5,8 +5,7 @@ The web UI at `/` is a single page app (`web/spa/`) built with vanilla ES module
 It talks directly to PocketBase's native REST API for auth and per-user collections, and uses
 WatchLog's JSON API only for features that require TMDB/aggregation logic.
 
-The legacy Go-template + HTMX pages/handlers remain in `web/templates/` and `internal/handlers/`
-for backwards compatibility and existing tests, but the primary frontend is the SPA.
+Legacy Go-template + HTMX pages/handlers and `web/templates/` have been removed; the SPA is the only frontend.
 
 ## Files
 
@@ -42,9 +41,8 @@ for backwards compatibility and existing tests, but the primary frontend is the 
 - `#/import/history` — Netflix history upload + batch list
 - `#/import/history/:id` — batch review: toggle/date changes, apply/delete, TMDB reconciliation
 
-The legacy HTMX page routes are no longer mounted in `cmd/server/main.go`; the SPA
-handles setup, auth, imports, settings and admin. Legacy handler methods/templates remain in
-the repo for backwards-compatible tests and old JSON/HX endpoints.
+The legacy HTMX page routes and handlers/templates have been removed from `cmd/server/main.go`
+and `internal/handlers`; the SPA handles setup, auth, imports, settings and admin.
 
 ## Native PocketBase usage
 
@@ -114,9 +112,11 @@ The SPA uses the SDK directly for:
 - watchlist/watched movie state and watched dates (`user_movies` create/update);
 - dashboard aggregates via **view collection `dashboard_stats`**;
 - timeline and calendar via **view collection `timeline_items`**;
+- upcoming episodes via **view collection `upcoming_items`**;
 - monthly stats via `watch_stats` collection;
 - login/register/logout/password reset;
-- realtime subscriptions to `episodes`, `user_movies`, `user_shows` to refresh the current view.
+- realtime subscriptions to `episodes`, `user_movies`, `user_shows`, `shows`, `movies`,
+  `season_episodes`, `episode_details` and `upcoming_cache` to refresh the current view.
 
 ## JSON API used by the SPA
 
@@ -168,8 +168,6 @@ Custom endpoints in `internal/handlers/spa_api.go` (all require auth via PB bear
 
 ## Notes / legacy
 
-- Old HTML pages (`/login`, `/setup`, `/forgot-password`, `/magic-login`, `/invite`, `/import`,
-  `/import/history`, `/admin` server-rendered) still exist and are linked from the SPA where
-  needed (setup wizard, magic link/reset flows, imports).
-- The old server-rendered `/admin` and HTMX pages are not the primary UI anymore.
+- All former HTML pages (login/setup/reset/magic/invite/import/history/admin) are now SPA hash
+  routes; no server-rendered HTML templates remain.
 - MCP (`/mcp`), TMDB worker/cron, importer and watchdog CLI are unchanged.

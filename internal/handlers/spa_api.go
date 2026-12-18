@@ -120,6 +120,9 @@ func (h *Handler) APISetup(w http.ResponseWriter, r *http.Request) {
 			h.DB.SetSetting("auth_default_login", req.DefaultLogin)
 		}
 		h.DB.SetSetting("setup_complete", "true")
+		if err := auth.SyncPocketBase(h.DB.App(), h.DB.GetSetting("auth_registration") != "disabled", h.DB.GetSetting("auth_password") != "disabled"); err != nil {
+			log.Printf("auth: failed to sync PocketBase auth settings: %v", err)
+		}
 		log.Printf("ACTION: setup server configuration saved")
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	default:
@@ -538,6 +541,9 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 	setBool("auth_magic_link", req.MagicLink)
 	if req.DefaultLogin == "password" || req.DefaultLogin == "magic" {
 		h.DB.SetSetting("auth_default_login", req.DefaultLogin)
+	}
+	if err := auth.SyncPocketBase(h.DB.App(), h.DB.GetSetting("auth_registration") != "disabled", h.DB.GetSetting("auth_password") != "disabled"); err != nil {
+		log.Printf("auth: failed to sync PocketBase auth settings: %v", err)
 	}
 	writeJSON(w, http.StatusOK, h.apiAdminData())
 }

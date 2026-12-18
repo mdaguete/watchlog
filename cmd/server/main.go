@@ -2,7 +2,6 @@ package main
 
 import (
 	"flag"
-	"html/template"
 	"log"
 	"net/http"
 	"os"
@@ -20,7 +19,6 @@ import (
 	"github.com/mdaguete/watchlog/internal/cache"
 	"github.com/mdaguete/watchlog/internal/db"
 	"github.com/mdaguete/watchlog/internal/handlers"
-	"github.com/mdaguete/watchlog/internal/i18n"
 	mcpserver "github.com/mdaguete/watchlog/internal/mcp"
 	"github.com/mdaguete/watchlog/internal/pbapp"
 	"github.com/mdaguete/watchlog/internal/tmdb"
@@ -193,93 +191,11 @@ func main() {
 
 	// Image cache directory (relative to DB path)
 	cacheDir := filepath.Join(*dataDir, "cache", "images")
-	imgCache, err := cache.NewImageCache(cacheDir)
-	if err != nil {
+	if _, err := cache.NewImageCache(cacheDir); err != nil {
 		log.Printf("Warning: image cache disabled: %v", err)
 	}
 
-	// Parse templates
-	funcMap := template.FuncMap{
-		"T": i18n.T,
-		"dict": func(values ...any) map[string]any {
-			m := make(map[string]any, len(values)/2)
-			for i := 0; i+1 < len(values); i += 2 {
-				key, _ := values[i].(string)
-				m[key] = values[i+1]
-			}
-			return m
-		},
-		"Loc": func(lang, es, en string) string {
-			if lang == "en" && en != "" {
-				return en
-			}
-			if es != "" {
-				return es
-			}
-			return en
-		},
-		"LocGenres": func(lang, es, en string) string {
-			if lang == "en" && en != "" {
-				return en
-			}
-			return i18n.TranslateGenres(lang, es)
-		},
-		"LocName": func(lang, name, nameES, nameEN string) string {
-			if lang == "en" {
-				if nameEN != "" {
-					return nameEN
-				}
-				return name
-			}
-			if nameES != "" {
-				return nameES
-			}
-			return name
-		},
-		"ImgURL": func(url string) string {
-			if imgCache == nil || url == "" {
-				return url
-			}
-			local, err := imgCache.Ensure(url)
-			if err != nil {
-				return url
-			}
-			return local
-		},
-		"min": func(a, b int) int {
-			if a < b {
-				return a
-			}
-			return b
-		},
-		"mul": func(a, b int) int {
-			return a * b
-		},
-		"add": func(a, b int) int {
-			return a + b
-		},
-		"mod": func(a, b int) int {
-			return a % b
-		},
-		"dtLocal": func(t time.Time) string {
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("2006-01-02T15:04")
-		},
-		"dt": func(t time.Time) string {
-			if t.IsZero() {
-				return ""
-			}
-			return t.Format("2006-01-02 15:04")
-		},
-	}
-	tmpl, err := template.New("").Funcs(funcMap).ParseGlob("web/templates/*.html")
-	if err != nil {
-		log.Fatalf("Failed to parse templates: %v", err)
-	}
-
-	h := handlers.New(database, tmpl, tmdbClient, auth.NewSessionStore(database), imgCache, *dataDir)
+	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), *dataDir)
 
 	mux := http.NewServeMux()
 
@@ -318,45 +234,12 @@ func main() {
 	mux.HandleFunc("POST /api/admin/users/{id}/block", h.APIAdminToggleBlock)
 	mux.HandleFunc("DELETE /api/admin/users/{id}", h.APIAdminDeleteUser)
 
-	// API: Shows
-	mux.HandleFunc("GET /api/shows", h.APIGetShows)
-	mux.HandleFunc("GET /api/shows/{id}", h.APIGetShow)
-	mux.HandleFunc("POST /api/shows/{id}/follow", h.APIToggleFollow)
-	mux.HandleFunc("POST /api/shows/{id}/favorite", h.APIToggleFavorite)
-	mux.HandleFunc("POST /api/shows/{id}/archive", h.APIToggleArchive)
-	mux.HandleFunc("POST /api/shows/{id}/snooze", h.APISnoozeShow)
-
-	// API: Episodes
-	mux.HandleFunc("GET /api/shows/{id}/episodes", h.APIGetEpisodes)
-	mux.HandleFunc("POST /api/shows/{id}/episodes/watched", h.APIMarkEpisodeWatched)
-	mux.HandleFunc("DELETE /api/shows/{id}/episodes/watched", h.APIUnmarkEpisodeWatched)
-	mux.HandleFunc("POST /api/shows/{id}/season/watched", h.APIMarkSeasonWatched)
-	mux.HandleFunc("DELETE /api/shows/{id}/season/watched", h.APIUnmarkSeasonWatched)
-	mux.HandleFunc("POST /api/shows/{id}/episodes/date", h.APISetEpisodeDate)
-	mux.HandleFunc("POST /api/shows/{id}/fill-aired", h.APIFillAired)
-
-	// API: Movies
-	mux.HandleFunc("GET /api/movies", h.APIGetMovies)
-	mux.HandleFunc("POST /api/movies/{id}/watched", h.APIMarkMovieWatched)
-	mux.HandleFunc("DELETE /api/movies/{id}/watched", h.APIUnmarkMovieWatched)
-	mux.HandleFunc("POST /api/movies/{id}/date", h.APISetMovieDate)
-
-	// API: Stats
-	mux.HandleFunc("GET /api/stats", h.APIGetStats)
-	mux.HandleFunc("GET /api/stats/history", h.APIGetWatchStats)
-
-	// API: Search
-	mux.HandleFunc("GET /api/search", h.APISearch)
-
-	// API: TMDB
+	// API: TMDB and episode actions used by the SPA
 	mux.HandleFunc("POST /api/shows/{id}/fetch-tmdb", h.APIFetchTMDB)
-	mux.HandleFunc("GET /api/shows/{id}/rematch", h.APIRematchSearch)
-	mux.HandleFunc("POST /api/shows/{id}/relink-tmdb", h.APIRelinkTMDB)
+	mux.HandleFunc("POST /api/shows/{id}/fill-aired", h.APIFillAired)
 	mux.HandleFunc("POST /api/tmdb/fetch-all", h.APIFetchAllTMDB)
 	mux.HandleFunc("POST /api/tmdb/add-show", h.APIAddShowFromTMDB)
 	mux.HandleFunc("POST /api/tmdb/add-movie", h.APIAddMovieFromTMDB)
-	mux.HandleFunc("POST /api/tmdb/refresh-upcoming", h.APIRefreshUpcoming)
-	mux.HandleFunc("POST /api/tmdb/refresh-all", h.APIRefreshAllTMDB)
 
 	// Static files
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))

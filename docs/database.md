@@ -24,14 +24,17 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 | `import_batches` / `import_changes` / `import_unmatched` | Viewing-history import staging |
 | `dashboard_stats` (view) | Per-user dashboard aggregates (owner-only rule) |
 | `timeline_items` (view) | Per-user watch timeline/calendar rows (owner-only rule) |
+| `upcoming_items` (view) | Per-user upcoming episodes (owner-only rule) |
 
 - Relations use PocketBase relation fields named `user_id`, `show_id`, `movie_id`, `batch_id` (with cascade delete).
 - Record IDs are **numeric strings** (custom PocketBase ID field pattern `^[0-9]+$`) so the existing int64 handler/model IDs and legacy data IDs remain compatible. New records get `MAX(id)+1`.
 - Unique constraints match the old schema (e.g. `episodes(user_id, show_id, season_number, episode_number)`, `user_shows(user_id, show_id)`).
 - **API rules** (`internal/pbmigrations/rules.go`): `shows`/`movies`/metadata caches are readable by any authenticated user; `user_shows`/`episodes`/`user_movies` are owner-only (`user_id = @request.auth.id`) for full CRUD; `watch_stats`/`show_progress`/`api_keys` are owner-readable; `settings`/`magic_links`/`invitations`/`import_*` stay superuser-only. `users` allows public create (hook-gated by `auth_registration`), reads/updates/deletes are superuser-only.
-- **Record hooks** (`internal/pbapp/hooks.go`): block/registration/password-login guards for `users`, and episode/movie counters, auto-archive and `watch_stats` sync for PocketBase record writes (SPA/admin/REST). Legacy raw-SQL handlers bypass hooks intentionally and keep their own logic.
+- **Record API writes**: `internal/db` writes now go through PocketBase Record API (`FindRecord*`, `Save`, `Delete`, transactions) with hooks/validation active; only complex read queries, `VACUUM`, and the legacy `watchlog.db` bulk importer use raw SQL.
+- **Record hooks** (`internal/pbapp/hooks.go`): block/registration/password-login guards for `users`, and episode/movie counters, auto-archive and `watch_stats` sync for PocketBase record writes (SPA/admin/REST).
 - PB-generated record IDs use `[1-9][0-9]{14}` (15-digit numeric) so they are safe as int64 and JS numbers; legacy/sequential IDs remain compatible.
-- **Native view collections** (`internal/pbmigrations/views.go`): `dashboard_stats` and `timeline_items` expose aggregates/timeline directly to the SPA via the PB SDK; the old JSON endpoints remain as fallbacks/tests.
+- **Native view collections** (`internal/pbmigrations/views.go`, `views_extra.go`): `dashboard_stats`, `timeline_items` and `upcoming_items` expose aggregates/timeline/upcoming directly to the SPA via the PB SDK; the old JSON endpoints remain as fallbacks/tests.
+- **Auth settings sync** (`internal/auth/pbconfig.go`): `auth_password` → `users.PasswordAuth.Enabled`; `auth_registration` → `users.CreateRule` (public vs superuser-only), synced on startup and when admin settings change.
 - **Password reset template** (`internal/pbmigrations/native_auth.go`): PocketBase reset email links to `{APP_URL}/#/reset-password?token={TOKEN}` in the SPA.
 - The PocketBase admin dashboard is served at `/_/`. MCP (`/mcp`) is registered as a native PocketBase router route; the remaining JSON API/SPA routes are mounted on the PocketBase router catch-all.
 

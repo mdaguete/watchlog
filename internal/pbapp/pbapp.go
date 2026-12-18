@@ -6,6 +6,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
+	"github.com/mdaguete/watchlog/internal/auth"
 	"github.com/mdaguete/watchlog/internal/mail"
 	_ "github.com/mdaguete/watchlog/internal/pbmigrations"
 )
@@ -38,6 +39,9 @@ func Bootstrap(app *pocketbase.PocketBase) error {
 	// mailer/meta settings on every startup (idempotent).
 	if err := mail.SyncPocketBase(app, settingValue(app, "smtp_url"), settingValue(app, "watchlog_url")); err != nil {
 		app.Logger().Warn("failed to sync mail settings to PocketBase", "error", err)
+	}
+	if err := auth.SyncPocketBase(app, settingValue(app, "auth_registration") != "disabled", settingValue(app, "auth_password") != "disabled"); err != nil {
+		app.Logger().Warn("failed to sync auth settings to PocketBase", "error", err)
 	}
 	return nil
 }

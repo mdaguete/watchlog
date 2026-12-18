@@ -29,7 +29,7 @@ func TestMigrationsCreateCollectionsViewsAndRules(t *testing.T) {
 		"users", "shows", "movies", "user_shows", "episodes", "user_movies",
 		"watch_stats", "show_progress", "upcoming_cache", "settings", "magic_links",
 		"season_episodes", "episode_details", "api_keys", "invitations", "import_batches",
-		"import_changes", "import_unmatched", "provider_cache", "dashboard_stats", "timeline_items",
+		"import_changes", "import_unmatched", "provider_cache", "dashboard_stats", "timeline_items", "upcoming_items",
 	} {
 		col, err := app.FindCollectionByNameOrId(name)
 		if err != nil {
@@ -44,7 +44,7 @@ func TestMigrationsCreateCollectionsViewsAndRules(t *testing.T) {
 				t.Error("reset password template should point to SPA")
 			}
 		}
-		if name == "dashboard_stats" || name == "timeline_items" {
+		if name == "dashboard_stats" || name == "timeline_items" || name == "upcoming_items" {
 			if col.Type != core.CollectionTypeView {
 				t.Errorf("%s should be a view collection, got %s", name, col.Type)
 			}
@@ -75,6 +75,12 @@ func TestMigrationsCreateCollectionsViewsAndRules(t *testing.T) {
 	// Down migration for views when already removed is a no-op.
 	if err := downViews(app); err != nil {
 		t.Fatalf("downViews second: %v", err)
+	}
+	if err := downUpcomingView(app); err != nil {
+		t.Fatalf("downUpcomingView: %v", err)
+	}
+	if err := downUpcomingView(app); err != nil {
+		t.Fatalf("downUpcomingView second: %v", err)
 	}
 	// Full down removes the domain collections.
 	if err := down(app); err != nil {
