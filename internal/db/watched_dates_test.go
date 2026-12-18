@@ -50,29 +50,3 @@ func TestUpdateEpisodeWatchedAt(t *testing.T) {
 		t.Errorf("update of missing episode affected %d rows, want 0", n)
 	}
 }
-
-func TestMigrateV13_NormalizesGoFormat(t *testing.T) {
-	db := newTestDB(t)
-	uid, _ := db.CreateUser("u", "h")
-	sid, _ := db.UpsertShow(models.Show{ExternalID: 1, Name: "S"})
-	// Insert a legacy Go-format value directly, bypassing the driver's
-	// datetime handling by writing to a temp column-free statement.
-	db.conn.Exec(`INSERT INTO episodes (user_id, external_id, show_id, season_number, episode_number, watched, watched_at, runtime) VALUES (?,0,?,1,1,1,?,0)`,
-		uid, sid, "2021-09-16 21:13:47 +0000 UTC")
-
-	tx, _ := db.conn.Begin()
-	if err := migrateV13(tx); err != nil {
-		tx.Rollback()
-		t.Fatalf("migrateV13: %v", err)
-	}
-	tx.Commit()
-
-	var d, parsed string
-	db.conn.QueryRow("SELECT date(watched_at), COALESCE(datetime(watched_at),'') FROM episodes WHERE user_id=? AND show_id=?", uid, sid).Scan(&d, &parsed)
-	if d != "2021-09-16" {
-		t.Errorf("normalized date = %q, want 2021-09-16", d)
-	}
-	if parsed == "" {
-		t.Error("normalized value is not parseable by SQLite datetime()")
-	}
-}

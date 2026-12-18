@@ -727,86 +727,47 @@ func TestRecalcWatchStats_WithMovies(t *testing.T) {
 	}
 }
 
-// --- Sessions ---
+// --- Auth tokens (PocketBase auth collection) ---
 
-func TestCreateAndGetSession(t *testing.T) {
+func TestCreateAndValidateAuthToken(t *testing.T) {
 	db := newTestDB(t)
-	db.CreateUser("u", "h")
-
-	err := db.CreateSession("tok123", 1, time.Now().Add(time.Hour))
+	uid, err := db.CreateUser("u", "h")
 	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
+		t.Fatalf("CreateUser: %v", err)
 	}
 
-	userID, ok := db.GetSession("tok123")
+	token, err := db.CreateAuthToken(uid)
+	if err != nil {
+		t.Fatalf("CreateAuthToken: %v", err)
+	}
+	if token == "" {
+		t.Fatal("empty auth token")
+	}
+
+	gotID, ok := db.ValidateAuthToken(token)
 	if !ok {
-		t.Fatal("GetSession returned not ok for valid token")
+		t.Fatal("ValidateAuthToken returned not ok for valid token")
 	}
-	if userID != 1 {
-		t.Errorf("userID = %d, want 1", userID)
-	}
-}
-
-func TestGetSession_NotFound(t *testing.T) {
-	db := newTestDB(t)
-
-	_, ok := db.GetSession("nonexistent")
-	if ok {
-		t.Error("GetSession should return false for nonexistent token")
+	if gotID != uid {
+		t.Errorf("userID = %d, want %d", gotID, uid)
 	}
 }
 
-func TestGetSession_Expired(t *testing.T) {
+func TestValidateAuthToken_Invalid(t *testing.T) {
 	db := newTestDB(t)
-	db.CreateUser("u", "h")
 
-	db.CreateSession("expired", 1, time.Now().Add(-time.Hour))
-
-	_, ok := db.GetSession("expired")
-	if ok {
-		t.Error("GetSession should return false for expired session")
+	if _, ok := db.ValidateAuthToken("nonexistent"); ok {
+		t.Error("ValidateAuthToken should reject invalid token")
 	}
 }
 
-func TestDeleteSession(t *testing.T) {
+func TestValidateAuthToken_BlockedUser(t *testing.T) {
 	db := newTestDB(t)
-	db.CreateUser("u", "h")
+	uid, _ := db.CreateUser("u", "h")
+	token, _ := db.CreateAuthToken(uid)
+	db.SetUserBlocked(uid, true)
 
-	db.CreateSession("todelete", 1, time.Now().Add(time.Hour))
-	err := db.DeleteSession("todelete")
-	if err != nil {
-		t.Fatalf("DeleteSession: %v", err)
-	}
-
-	_, ok := db.GetSession("todelete")
-	if ok {
-		t.Error("GetSession should return false after delete")
-	}
-}
-
-func TestCleanExpiredSessions(t *testing.T) {
-	db := newTestDB(t)
-	db.CreateUser("u", "h")
-
-	db.CreateSession("valid", 1, time.Now().Add(time.Hour))
-	db.CreateSession("expired1", 1, time.Now().Add(-time.Hour))
-	db.CreateSession("expired2", 1, time.Now().Add(-2*time.Hour))
-
-	err := db.CleanExpiredSessions()
-	if err != nil {
-		t.Fatalf("CleanExpiredSessions: %v", err)
-	}
-
-	_, ok := db.GetSession("valid")
-	if !ok {
-		t.Error("valid session should still exist")
-	}
-	_, ok = db.GetSession("expired1")
-	if ok {
-		t.Error("expired1 should be cleaned")
-	}
-	_, ok = db.GetSession("expired2")
-	if ok {
-		t.Error("expired2 should be cleaned")
+	if _, ok := db.ValidateAuthToken(token); ok {
+		t.Error("blocked user's token should be rejected")
 	}
 }

@@ -19,7 +19,6 @@ func TestAPIFillAired(t *testing.T) {
 
 	req := authedRequest("POST", "/api/shows/1/fill-aired", token, nil)
 	req.SetPathValue("id", "1")
-	req.Header.Set("HX-Request", "true")
 	rec := httptest.NewRecorder()
 	h.APIFillAired(rec, req)
 

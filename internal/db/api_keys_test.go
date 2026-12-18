@@ -46,15 +46,16 @@ func TestAPIKey_StoredHashed(t *testing.T) {
 	}
 }
 
-// TestMigrateV11_HashesExistingKeys inserts a plaintext key (as pre-v11 code
-// would) and verifies migrateV11 rewrites it to its hash while remaining valid.
-func TestMigrateV11_HashesExistingKeys(t *testing.T) {
+// TestLegacyAPIKeyHashing inserts a plaintext key (as pre-v11 legacy data
+// would) and verifies hashLegacyAPIKeys rewrites it to its hash while remaining
+// valid, idempotently.
+func TestLegacyAPIKeyHashing(t *testing.T) {
 	db := newTestDB(t)
 	uid, _ := db.CreateUser("u", "h")
 
 	raw := "wl_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	// Simulate legacy plaintext storage directly.
-	if _, err := db.conn.Exec("INSERT INTO api_keys (user_id, key_hash, name, scopes) VALUES (?, ?, ?, ?)", uid, raw, "legacy", "read"); err != nil {
+	if _, err := db.conn.Exec("INSERT INTO api_keys (id, user_id, key_hash, name, scopes, created_at, last_used_at) VALUES ((SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM api_keys), ?, ?, ?, ?, '', '')", uid, raw, "legacy", "read"); err != nil {
 		t.Fatalf("insert legacy key: %v", err)
 	}
 
@@ -62,9 +63,9 @@ func TestMigrateV11_HashesExistingKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	if err := migrateV11(tx); err != nil {
+	if err := hashLegacyAPIKeys(tx); err != nil {
 		tx.Rollback()
-		t.Fatalf("migrateV11: %v", err)
+		t.Fatalf("hashLegacyAPIKeys: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit: %v", err)
@@ -78,19 +79,19 @@ func TestMigrateV11_HashesExistingKeys(t *testing.T) {
 
 	// The original raw key still authenticates after migration.
 	if _, _, ok := db.ValidateAPIKey(raw); !ok {
-		t.Error("raw key no longer validates after v11 migration")
+		t.Error("raw key no longer validates after hashing")
 	}
 
-	// Running the migration again is a no-op (idempotent).
+	// Running the helper again is a no-op (idempotent).
 	tx2, _ := db.conn.Begin()
-	if err := migrateV11(tx2); err != nil {
+	if err := hashLegacyAPIKeys(tx2); err != nil {
 		tx2.Rollback()
-		t.Fatalf("migrateV11 (second run): %v", err)
+		t.Fatalf("hashLegacyAPIKeys (second run): %v", err)
 	}
 	tx2.Commit()
 	var after string
 	db.conn.QueryRow("SELECT key_hash FROM api_keys WHERE user_id = ?", uid).Scan(&after)
 	if after != stored {
-		t.Errorf("second migration run mutated the hash")
+		t.Errorf("second run mutated the hash")
 	}
 }

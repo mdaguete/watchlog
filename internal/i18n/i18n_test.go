@@ -72,3 +72,12 @@ func TestDetectLang_Spanish(t *testing.T) {
 		}
 	}
 }
+
+func TestTranslateGenresEmpty(t *testing.T) {
+	if got := TranslateGenres("es", ""); got != "" {
+		t.Errorf("TranslateGenres empty = %q", got)
+	}
+	if got := TranslateGenres("en", "Drama"); got != "Drama" {
+		t.Errorf("TranslateGenres en = %q", got)
+	}
+}

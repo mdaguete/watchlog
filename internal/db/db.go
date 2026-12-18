@@ -5,13 +5,19 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
 
 	"github.com/mdaguete/watchlog/internal/models"
+	"github.com/mdaguete/watchlog/internal/pbapp"
 )
 
 // HashAPIKey returns the hex-encoded SHA-256 of a raw API key. API keys are
@@ -22,30 +28,119 @@ func HashAPIKey(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// DB wraps the embedded PocketBase application. Domain data lives in
+// PocketBase collections; complex read queries use PocketBase's SQLite
+// connection directly.
 type DB struct {
-	conn *sql.DB
-	path string
+	conn    *sql.DB
+	app     core.App
+	path    string
+	ownsApp bool
 }
 
+// New opens a standalone PocketBase-backed database. It is primarily used by
+// tests and CLI tools; the server uses NewWithApp with its own PocketBase app.
 func New(path string) (*DB, error) {
-	conn, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(on)")
+	dataDir := path + ".pb"
+	app, err := pbapp.Open(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("open db: %w", err)
+		return nil, fmt.Errorf("open pocketbase: %w", err)
 	}
-	conn.SetMaxOpenConns(1)
-	db := &DB{conn: conn, path: path}
-	if err := db.migrate(); err != nil {
-		return nil, fmt.Errorf("migrate: %w", err)
+	return NewWithApp(app, filepath.Join(dataDir, "data.db")), nil
+}
+
+// NewWithApp wraps an already bootstrapped PocketBase app.
+func NewWithApp(app core.App, dbPath string) *DB {
+	raw := app.NonconcurrentDB().Unwrap().(*dbx.DB).DB()
+	return &DB{conn: raw, app: app, path: dbPath}
+}
+
+// App exposes the underlying PocketBase app.
+func (db *DB) App() core.App { return db.app }
+
+// --- Record API helpers ---
+
+// nextNumericID returns the next sequential numeric record id for a collection,
+// preserving the legacy integer ids that handlers, URLs and imports rely on.
+func nextNumericID(app core.App, collection string) (string, error) {
+	var next int64
+	if err := app.NonconcurrentDB().
+		NewQuery("SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM " + collection).
+		Row(&next); err != nil {
+		return "", err
 	}
-	return db, nil
+	return strconv.FormatInt(next, 10), nil
+}
+
+// newRecordWithID builds a new PocketBase record with the next numeric id.
+func newRecordWithID(app core.App, collection string) (*core.Record, error) {
+	col, err := app.FindCachedCollectionByNameOrId(collection)
+	if err != nil {
+		return nil, err
+	}
+	id, err := nextNumericID(app, collection)
+	if err != nil {
+		return nil, err
+	}
+	rec := core.NewRecord(col)
+	rec.Id = id
+	return rec, nil
+}
+
+func (db *DB) newRecord(collection string) (*core.Record, error) {
+	return newRecordWithID(db.app, collection)
+}
+
+func idStr(id int64) string { return strconv.FormatInt(id, 10) }
+
+func parseRecordID(rec *core.Record) (int64, error) {
+	return strconv.ParseInt(rec.Id, 10, 64)
+}
+
+func isNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
+func (db *DB) findUserShow(userID, showID int64) (*core.Record, error) {
+	return db.findUserShowByIDs(idStr(userID), idStr(showID))
+}
+
+func (db *DB) findUserShowByIDs(userID, showID string) (*core.Record, error) {
+	return db.app.FindFirstRecordByFilter("user_shows",
+		"user_id = {:u} && show_id = {:s}",
+		dbx.Params{"u": userID, "s": showID})
+}
+
+func (db *DB) findEpisode(userID, showID int64, season, episode int) (*core.Record, error) {
+	return db.app.FindFirstRecordByFilter("episodes",
+		"user_id = {:u} && show_id = {:s} && season_number = {:sn} && episode_number = {:ep}",
+		dbx.Params{
+			"u":  idStr(userID),
+			"s":  idStr(showID),
+			"sn": season,
+			"ep": episode,
+		})
+}
+
+// createEpisodeWithoutUserShowBump creates an episode while restoring any
+// hook-driven user_shows changes, matching the legacy importer/date helpers
+// that intentionally leave the denormalized counter alone.
+func (db *DB) createEpisodeWithoutUserShowBump(rec *core.Record) error {
+	userShow, usErr := db.findUserShowByIDs(rec.GetString("user_id"), rec.GetString("show_id"))
+	if err := db.app.Save(rec); err != nil {
+		return err
+	}
+	if usErr == nil && userShow != nil {
+		if err := db.app.SaveNoValidate(userShow); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *DB) Close() error {
-	return db.conn.Close()
-}
-
-func (db *DB) migrate() error {
-	return db.runMigrations()
+	if db.ownsApp && db.app != nil {
+		return db.app.ClearBootstrap()
+	}
+	return nil
 }
 
 // --- Users ---
@@ -57,24 +152,61 @@ func (db *DB) HasUsers() bool {
 }
 
 func (db *DB) CreateUser(username, passwordHash string) (int64, error) {
-	res, err := db.conn.Exec(`INSERT INTO users (username, password_hash) VALUES (?, ?)`, username, passwordHash)
+	var id int64
+	err := db.app.RunInTransaction(func(txApp core.App) error {
+		col, err := txApp.FindCachedCollectionByNameOrId("users")
+		if err != nil {
+			return err
+		}
+		if err := txApp.NonconcurrentDB().NewQuery("SELECT COALESCE(MAX(CAST(id AS INTEGER)),0)+1 FROM users").Row(&id); err != nil {
+			return err
+		}
+		rec := core.NewRecord(col)
+		rec.Id = strconv.FormatInt(id, 10)
+		rec.Set("username", username)
+		rec.SetEmail("")
+		rec.Set("lang", "es")
+		rec.Set("region", "")
+		rec.Set("theme", "system")
+		rec.Set("blocked", false)
+		rec.Set("tokenKey", security.RandomString(50))
+		setRecordPassword(rec, passwordHash)
+		return txApp.SaveNoValidate(rec)
+	})
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
+}
+
+// setRecordPassword stores a bcrypt hash directly when given one, otherwise
+// hashes the provided plaintext (or leaves the password empty/unusable).
+func setRecordPassword(rec *core.Record, value string) {
+	switch {
+	case value == "":
+		rec.SetRaw("password", "")
+	case strings.HasPrefix(value, "$2"):
+		rec.SetRaw("password", value)
+	default:
+		rec.Set("password", value)
+	}
 }
 
 func (db *DB) GetUserByUsername(username string) (models.User, error) {
 	var u models.User
-	err := db.conn.QueryRow("SELECT id, username, email, password_hash, created_at FROM users WHERE username = ?", username).
-		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.CreatedAt)
+	var created string
+	err := db.conn.QueryRow("SELECT id, username, email, password AS password_hash, created FROM users WHERE username = ?", username).
+		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &created)
+	u.CreatedAt = parseDBTime(created)
 	return u, err
 }
 
 func (db *DB) GetUserByID(id int64) (models.User, error) {
 	var u models.User
-	err := db.conn.QueryRow("SELECT id, username, email, password_hash, created_at FROM users WHERE id = ?", id).
-		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.CreatedAt)
+	var created string
+	err := db.conn.QueryRow("SELECT id, username, email, password AS password_hash, created FROM users WHERE id = ?", id).
+		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &created)
+	u.CreatedAt = parseDBTime(created)
 	return u, err
 }
 
@@ -87,9 +219,20 @@ func (db *DB) GetUserLang(userID int64) string {
 	return lang
 }
 
+func (db *DB) updateUserField(userID int64, field string, value any) error {
+	rec, err := db.app.FindRecordById("users", idStr(userID))
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set(field, value)
+	return db.app.SaveNoValidate(rec)
+}
+
 func (db *DB) SetUserLang(userID int64, lang string) error {
-	_, err := db.conn.Exec("UPDATE users SET lang = ? WHERE id = ?", lang, userID)
-	return err
+	return db.updateUserField(userID, "lang", lang)
 }
 
 // GetUserRegion returns the user's streaming-provider region (ISO 3166-1),
@@ -104,8 +247,7 @@ func (db *DB) GetUserRegion(userID int64) string {
 }
 
 func (db *DB) SetUserRegion(userID int64, region string) error {
-	_, err := db.conn.Exec("UPDATE users SET region = ? WHERE id = ?", region, userID)
-	return err
+	return db.updateUserField(userID, "region", region)
 }
 
 func (db *DB) GetUserTheme(userID int64) string {
@@ -118,45 +260,91 @@ func (db *DB) GetUserTheme(userID int64) string {
 }
 
 func (db *DB) SetUserTheme(userID int64, theme string) error {
-	_, err := db.conn.Exec("UPDATE users SET theme = ? WHERE id = ?", theme, userID)
-	return err
+	return db.updateUserField(userID, "theme", theme)
 }
 
 // --- Settings (key-value store) ---
 
 func (db *DB) GetSetting(key string) string {
-	var value string
-	db.conn.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&value)
-	return value
+	rec, err := db.app.FindFirstRecordByFilter("settings", "key = {:k}", dbx.Params{"k": key})
+	if err != nil {
+		return ""
+	}
+	return rec.GetString("value")
 }
 
 func (db *DB) SetSetting(key, value string) error {
-	_, err := db.conn.Exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("settings", "key = {:k}", dbx.Params{"k": key})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("settings")
+		if err != nil {
+			return err
+		}
+		rec.Set("key", key)
+	}
+	rec.Set("value", value)
+	return db.app.Save(rec)
 }
 
 // --- Shows (shared catalog) ---
 
 func (db *DB) UpsertShow(s models.Show) (int64, error) {
-	_, err := db.conn.Exec(`
-		INSERT INTO shows (external_id, name, tmdb_id, poster_url, backdrop_url, overview, genres, status, total_seasons)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(external_id) DO UPDATE SET
-			name=COALESCE(NULLIF(excluded.name, ''), shows.name),
-			tmdb_id=MAX(shows.tmdb_id, excluded.tmdb_id),
-			poster_url=COALESCE(NULLIF(excluded.poster_url, ''), shows.poster_url),
-			backdrop_url=COALESCE(NULLIF(excluded.backdrop_url, ''), shows.backdrop_url),
-			overview=COALESCE(NULLIF(excluded.overview, ''), shows.overview),
-			genres=COALESCE(NULLIF(excluded.genres, ''), shows.genres),
-			status=COALESCE(NULLIF(excluded.status, ''), shows.status),
-			total_seasons=MAX(shows.total_seasons, excluded.total_seasons)`,
-		s.ExternalID, s.Name, s.TMDBID, s.PosterURL, s.BackdropURL, s.Overview, s.Genres, s.Status, s.TotalSeasons)
-	if err != nil {
+	rec, err := db.app.FindFirstRecordByFilter("shows", "external_id = {:e}", dbx.Params{"e": s.ExternalID})
+	if err != nil && !isNoRows(err) {
 		return 0, err
 	}
-	var id int64
-	db.conn.QueryRow("SELECT id FROM shows WHERE external_id = ?", s.ExternalID).Scan(&id)
-	return id, nil
+	if isNoRows(err) {
+		rec, err = db.newRecord("shows")
+		if err != nil {
+			return 0, err
+		}
+		rec.Set("external_id", s.ExternalID)
+		rec.Set("name", s.Name)
+		rec.Set("name_es", "")
+		rec.Set("name_en", "")
+		rec.Set("tmdb_id", s.TMDBID)
+		rec.Set("poster_url", s.PosterURL)
+		rec.Set("backdrop_url", s.BackdropURL)
+		rec.Set("overview", s.Overview)
+		rec.Set("overview_en", "")
+		rec.Set("genres", s.Genres)
+		rec.Set("genres_en", "")
+		rec.Set("status", s.Status)
+		rec.Set("total_seasons", s.TotalSeasons)
+		rec.Set("providers", "")
+	} else {
+		if s.Name != "" {
+			rec.Set("name", s.Name)
+		}
+		if s.TMDBID > rec.GetInt("tmdb_id") {
+			rec.Set("tmdb_id", s.TMDBID)
+		}
+		if s.PosterURL != "" {
+			rec.Set("poster_url", s.PosterURL)
+		}
+		if s.BackdropURL != "" {
+			rec.Set("backdrop_url", s.BackdropURL)
+		}
+		if s.Overview != "" {
+			rec.Set("overview", s.Overview)
+		}
+		if s.Genres != "" {
+			rec.Set("genres", s.Genres)
+		}
+		if s.Status != "" {
+			rec.Set("status", s.Status)
+		}
+		if s.TotalSeasons > rec.GetInt("total_seasons") {
+			rec.Set("total_seasons", s.TotalSeasons)
+		}
+	}
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 func (db *DB) GetShow(id int64) (models.Show, error) {
@@ -192,20 +380,38 @@ func (db *DB) GetProviderCache(mediaType string, tmdbID int, region string) ([]m
 // UpsertProviderCache stores the providers for a (media, tmdb_id, region).
 func (db *DB) UpsertProviderCache(mediaType string, tmdbID int, region string, providers []models.Provider) error {
 	b, _ := json.Marshal(providers)
-	_, err := db.conn.Exec(`
-		INSERT INTO provider_cache (media_type, tmdb_id, region, providers, fetched_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(media_type, tmdb_id, region) DO UPDATE SET providers = excluded.providers, fetched_at = excluded.fetched_at`,
-		mediaType, tmdbID, region, string(b), time.Now().UTC().Format(time.RFC3339))
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("provider_cache",
+		"media_type = {:mt} && tmdb_id = {:id} && region = {:r}",
+		dbx.Params{"mt": mediaType, "id": tmdbID, "r": region})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("provider_cache")
+		if err != nil {
+			return err
+		}
+		rec.Set("media_type", mediaType)
+		rec.Set("tmdb_id", tmdbID)
+		rec.Set("region", region)
+	}
+	rec.Set("providers", string(b))
+	rec.Set("fetched_at", time.Now().UTC().Format(time.RFC3339))
+	return db.app.Save(rec)
 }
 
 // GetShowIDByName returns the id of an existing catalog show with the exact
 // name, or 0. Used during import to attach episodes to the already-imported
 // show instead of creating a duplicate per episode.
 func (db *DB) GetShowIDByName(name string) int64 {
-	var id int64
-	db.conn.QueryRow("SELECT id FROM shows WHERE name = ? ORDER BY id LIMIT 1", name).Scan(&id)
+	recs, err := db.app.FindRecordsByFilter("shows", "name = {:n}", "id", 1, 0, dbx.Params{"n": name})
+	if err != nil || len(recs) == 0 {
+		return 0
+	}
+	id, err := parseRecordID(recs[0])
+	if err != nil {
+		return 0
+	}
 	return id
 }
 
@@ -216,23 +422,48 @@ func (db *DB) RawQuery(query string, args ...any) (*sql.Rows, error) {
 }
 
 func (db *DB) GetShowByTMDBID(tmdbID int, id *int64) {
-	db.conn.QueryRow("SELECT id FROM shows WHERE tmdb_id = ?", tmdbID).Scan(id)
+	rec, err := db.app.FindFirstRecordByFilter("shows", "tmdb_id = {:t}", dbx.Params{"t": tmdbID})
+	if err != nil {
+		return
+	}
+	if parsed, err := parseRecordID(rec); err == nil {
+		*id = parsed
+	}
 }
 
 func (db *DB) UpdateShowTMDB(id int64, tmdbID int, posterURL, backdropURL, overview, genres, status string, totalSeasons int) error {
-	_, err := db.conn.Exec(`UPDATE shows SET tmdb_id=?, poster_url=?, backdrop_url=?, overview=?, genres=?, status=?, total_seasons=? WHERE id=?`,
-		tmdbID, posterURL, backdropURL, overview, genres, status, totalSeasons, id)
-	return err
+	rec, err := db.app.FindRecordById("shows", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("tmdb_id", tmdbID)
+	rec.Set("poster_url", posterURL)
+	rec.Set("backdrop_url", backdropURL)
+	rec.Set("overview", overview)
+	rec.Set("genres", genres)
+	rec.Set("status", status)
+	rec.Set("total_seasons", totalSeasons)
+	return db.app.Save(rec)
 }
 
 func (db *DB) UpdateShowTMDBNames(id int64, nameES, nameEN string) error {
-	_, err := db.conn.Exec(`UPDATE shows SET name_es=?, name_en=? WHERE id=?`, nameES, nameEN, id)
-	return err
+	rec, err := db.app.FindRecordById("shows", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("name_es", nameES)
+	rec.Set("name_en", nameEN)
+	return db.app.Save(rec)
 }
 
 func (db *DB) UpdateShowTMDBEN(id int64, overviewEN, genresEN string) error {
-	_, err := db.conn.Exec(`UPDATE shows SET overview_en=?, genres_en=? WHERE id=?`, overviewEN, genresEN, id)
-	return err
+	rec, err := db.app.FindRecordById("shows", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("overview_en", overviewEN)
+	rec.Set("genres_en", genresEN)
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetShowsWithoutTMDB() ([]models.Show, error) {
@@ -253,35 +484,68 @@ func (db *DB) GetShowsWithoutTMDB() ([]models.Show, error) {
 }
 
 func (db *DB) AddShowFromTMDB(tmdbID int, name, posterURL, backdropURL, overview, genres, status string, totalSeasons int) (int64, error) {
-	_, err := db.conn.Exec(`
-		INSERT INTO shows (external_id, name, tmdb_id, poster_url, backdrop_url, overview, genres, status, total_seasons)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(external_id) DO UPDATE SET
-			tmdb_id=excluded.tmdb_id, poster_url=excluded.poster_url, backdrop_url=excluded.backdrop_url,
-			overview=excluded.overview, genres=excluded.genres, status=excluded.status, total_seasons=excluded.total_seasons`,
-		tmdbID, name, tmdbID, posterURL, backdropURL, overview, genres, status, totalSeasons)
-	if err != nil {
+	rec, err := db.app.FindFirstRecordByFilter("shows", "external_id = {:e}", dbx.Params{"e": tmdbID})
+	if err != nil && !isNoRows(err) {
 		return 0, err
 	}
-	var id int64
-	db.conn.QueryRow("SELECT id FROM shows WHERE external_id = ?", tmdbID).Scan(&id)
-	return id, nil
+	if isNoRows(err) {
+		rec, err = db.newRecord("shows")
+		if err != nil {
+			return 0, err
+		}
+		rec.Set("external_id", tmdbID)
+		rec.Set("name", name)
+		rec.Set("name_es", "")
+		rec.Set("name_en", "")
+		rec.Set("overview_en", "")
+		rec.Set("genres_en", "")
+		rec.Set("providers", "")
+	}
+	rec.Set("tmdb_id", tmdbID)
+	rec.Set("poster_url", posterURL)
+	rec.Set("backdrop_url", backdropURL)
+	rec.Set("overview", overview)
+	rec.Set("genres", genres)
+	rec.Set("status", status)
+	rec.Set("total_seasons", totalSeasons)
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 // --- User Shows (per-user tracking) ---
 
 func (db *DB) UpsertUserShow(userID, showID int64, isFollowed, isFavorited, isArchived bool, episodesSeen int, followedAt time.Time) error {
-	_, err := db.conn.Exec(`
-		INSERT INTO user_shows (user_id, show_id, is_followed, is_favorited, is_archived, episodes_seen, followed_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, show_id) DO UPDATE SET
-			is_followed=MAX(user_shows.is_followed, excluded.is_followed),
-			is_favorited=MAX(user_shows.is_favorited, excluded.is_favorited),
-			is_archived=MAX(user_shows.is_archived, excluded.is_archived),
-			episodes_seen=MAX(user_shows.episodes_seen, excluded.episodes_seen),
-			updated_at=COALESCE(NULLIF(excluded.updated_at, ''), user_shows.updated_at)`,
-		userID, showID, isFollowed, isFavorited, isArchived, episodesSeen, followedAt, time.Now())
-	return err
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	now := watchedText(time.Now())
+	if isNoRows(err) {
+		rec, err = db.newRecord("user_shows")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("show_id", idStr(showID))
+		rec.Set("is_followed", isFollowed)
+		rec.Set("is_favorited", isFavorited)
+		rec.Set("is_archived", isArchived)
+		rec.Set("episodes_seen", episodesSeen)
+		rec.Set("followed_at", watchedText(followedAt))
+		rec.Set("updated_at", now)
+		rec.Set("snoozed_until", "")
+	} else {
+		rec.Set("is_followed", rec.GetBool("is_followed") || isFollowed)
+		rec.Set("is_favorited", rec.GetBool("is_favorited") || isFavorited)
+		rec.Set("is_archived", rec.GetBool("is_archived") || isArchived)
+		if episodesSeen > rec.GetInt("episodes_seen") {
+			rec.Set("episodes_seen", episodesSeen)
+		}
+		rec.Set("updated_at", now)
+	}
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetUserShowsSorted(userID int64, sort string) ([]models.UserShow, error) {
@@ -342,10 +606,13 @@ func (db *DB) GetUserShowsFiltered(userID int64, sort, filter string) ([]models.
 	var shows []models.UserShow
 	for rows.Next() {
 		var us models.UserShow
+		var followedAt, updatedAt string
 		if err := rows.Scan(&us.ID, &us.ExternalID, &us.Name, &us.NameES, &us.NameEN, &us.TMDBID, &us.PosterURL, &us.BackdropURL, &us.Overview, &us.Genres, &us.Status, &us.TotalSeasons,
-			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &us.FollowedAt, &us.UpdatedAt); err != nil {
+			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &followedAt, &updatedAt); err != nil {
 			return nil, err
 		}
+		us.FollowedAt = parseDBTime(followedAt)
+		us.UpdatedAt = parseDBTime(updatedAt)
 		shows = append(shows, us)
 	}
 	return shows, nil
@@ -353,41 +620,59 @@ func (db *DB) GetUserShowsFiltered(userID int64, sort, filter string) ([]models.
 
 func (db *DB) GetUserShow(userID, showID int64) (models.UserShow, error) {
 	var us models.UserShow
+	var followedAt, updatedAt string
 	err := db.conn.QueryRow(`SELECT s.id, s.external_id, s.name, s.name_es, s.name_en, s.tmdb_id, s.poster_url, s.backdrop_url, s.overview, s.overview_en, s.genres, s.genres_en, s.status, s.total_seasons,
 		us.is_followed, us.is_favorited, us.is_archived, us.episodes_seen, us.followed_at, us.updated_at
 		FROM user_shows us JOIN shows s ON s.id = us.show_id
 		WHERE us.user_id = ? AND us.show_id = ?`, userID, showID).
 		Scan(&us.ID, &us.ExternalID, &us.Name, &us.NameES, &us.NameEN, &us.TMDBID, &us.PosterURL, &us.BackdropURL, &us.Overview, &us.OverviewEN, &us.Genres, &us.GenresEN, &us.Status, &us.TotalSeasons,
-			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &us.FollowedAt, &us.UpdatedAt)
+			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &followedAt, &updatedAt)
+	us.FollowedAt = parseDBTime(followedAt)
+	us.UpdatedAt = parseDBTime(updatedAt)
 	return us, err
 }
 
+func (db *DB) toggleUserShowField(userID, showID int64, field string) error {
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set(field, !rec.GetBool(field))
+	rec.Set("updated_at", watchedText(time.Now()))
+	return db.app.Save(rec)
+}
+
 func (db *DB) ToggleUserShowFollow(userID, showID int64) error {
-	_, err := db.conn.Exec("UPDATE user_shows SET is_followed = NOT is_followed, updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
-	return err
+	return db.toggleUserShowField(userID, showID, "is_followed")
 }
 
 func (db *DB) ToggleUserShowFavorite(userID, showID int64) error {
-	_, err := db.conn.Exec("UPDATE user_shows SET is_favorited = NOT is_favorited, updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
-	return err
+	return db.toggleUserShowField(userID, showID, "is_favorited")
 }
 
 func (db *DB) ToggleUserShowArchive(userID, showID int64) error {
-	_, err := db.conn.Exec("UPDATE user_shows SET is_archived = NOT is_archived, updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
-	return err
+	return db.toggleUserShowField(userID, showID, "is_archived")
 }
 
 func (db *DB) GetUserShowField(userID, showID int64, field string, dest *bool) {
-	var val int
-	db.conn.QueryRow("SELECT "+field+" FROM user_shows WHERE user_id = ? AND show_id = ?", userID, showID).Scan(&val)
-	*dest = val == 1
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil {
+		*dest = false
+		return
+	}
+	*dest = rec.GetBool(field)
 }
 
 // AutoArchiveIfComplete archives a show if it's ended/canceled and fully watched.
 func (db *DB) AutoArchiveIfComplete(userID, showID int64) bool {
-	// Check if show is ended or canceled
-	var status string
-	db.conn.QueryRow("SELECT status FROM shows WHERE id = ?", showID).Scan(&status)
+	show, err := db.app.FindRecordById("shows", idStr(showID))
+	if err != nil {
+		return false
+	}
+	status := show.GetString("status")
 	if status != "Ended" && status != "Canceled" {
 		return false
 	}
@@ -404,7 +689,11 @@ func (db *DB) AutoArchiveIfComplete(userID, showID int64) bool {
 	db.conn.QueryRow("SELECT COUNT(*) FROM episodes WHERE user_id = ? AND show_id = ?", userID, showID).Scan(&watchedCount)
 
 	if watchedCount >= totalEpisodes {
-		db.conn.Exec("UPDATE user_shows SET is_archived = 1, updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
+		if rec, err := db.findUserShow(userID, showID); err == nil {
+			rec.Set("is_archived", true)
+			rec.Set("updated_at", watchedText(time.Now()))
+			_ = db.app.Save(rec)
+		}
 		return true
 	}
 	return false
@@ -412,59 +701,100 @@ func (db *DB) AutoArchiveIfComplete(userID, showID int64) bool {
 
 // AutoUnarchiveIfIncomplete unarchives a show if it was auto-archived but is no longer fully watched.
 func (db *DB) AutoUnarchiveIfIncomplete(userID, showID int64) bool {
-	// Only unarchive if currently archived
-	var isArchived int
-	db.conn.QueryRow("SELECT is_archived FROM user_shows WHERE user_id = ? AND show_id = ?", userID, showID).Scan(&isArchived)
-	if isArchived != 1 {
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil || !rec.GetBool("is_archived") {
 		return false
 	}
 
 	// Check if show is ended or canceled (only auto-unarchive these)
-	var status string
-	db.conn.QueryRow("SELECT status FROM shows WHERE id = ?", showID).Scan(&status)
+	show, err := db.app.FindRecordById("shows", idStr(showID))
+	if err != nil {
+		return false
+	}
+	status := show.GetString("status")
 	if status != "Ended" && status != "Canceled" {
 		return false
 	}
 
-	db.conn.Exec("UPDATE user_shows SET is_archived = 0, updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
+	rec.Set("is_archived", false)
+	rec.Set("updated_at", watchedText(time.Now()))
+	_ = db.app.Save(rec)
 	return true
 }
 
 // UnarchiveForNewSeason unarchives a show for all users who have it archived,
 // if the show is "Returning Series" and has new seasons available.
 func (db *DB) UnarchiveForNewSeason(showID int64, newSeasonCount int) {
-	// Only act on shows that are returning
-	var status string
-	db.conn.QueryRow("SELECT status FROM shows WHERE id = ?", showID).Scan(&status)
-	if status != "Returning Series" {
+	show, err := db.app.FindRecordById("shows", idStr(showID))
+	if err != nil || show.GetString("status") != "Returning Series" {
 		return
 	}
 	// Get previously cached season count
-	var oldCount int
-	db.conn.QueryRow("SELECT COUNT(*) FROM season_episodes WHERE show_id = ?", showID).Scan(&oldCount)
+	oldCount, _ := db.app.CountRecords("season_episodes", dbx.HashExp{"show_id": idStr(showID)})
 	// If new seasons were added, unarchive for all users
-	if newSeasonCount > oldCount {
-		db.conn.Exec("UPDATE user_shows SET is_archived = 0, updated_at = ? WHERE show_id = ? AND is_archived = 1", time.Now(), showID)
+	if newSeasonCount > int(oldCount) {
+		recs, err := db.app.FindRecordsByFilter("user_shows",
+			"show_id = {:s} && is_archived = true",
+			"", 0, 0, dbx.Params{"s": idStr(showID)})
+		if err != nil {
+			return
+		}
+		for _, rec := range recs {
+			rec.Set("is_archived", false)
+			rec.Set("updated_at", watchedText(time.Now()))
+			_ = db.app.Save(rec)
+		}
 	}
 }
 
 // SnoozeShow sets a snooze-until date for a show (hides from continue watching).
 func (db *DB) SnoozeShow(userID, showID int64, until time.Time) error {
-	_, err := db.conn.Exec("UPDATE user_shows SET snoozed_until = ? WHERE user_id = ? AND show_id = ?", until, userID, showID)
-	return err
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("snoozed_until", watchedText(until))
+	return db.app.Save(rec)
 }
 
 // UnsnoozeShow clears the snooze for a show.
 func (db *DB) UnsnoozeShow(userID, showID int64) error {
-	_, err := db.conn.Exec("UPDATE user_shows SET snoozed_until = NULL WHERE user_id = ? AND show_id = ?", userID, showID)
-	return err
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("snoozed_until", "")
+	return db.app.Save(rec)
 }
 
 func (db *DB) FollowShow(userID, showID int64) error {
-	_, err := db.conn.Exec(`INSERT INTO user_shows (user_id, show_id, is_followed, followed_at, updated_at) VALUES (?, ?, 1, ?, ?)
-		ON CONFLICT(user_id, show_id) DO UPDATE SET is_followed=1, updated_at=excluded.updated_at`,
-		userID, showID, time.Now(), time.Now())
-	return err
+	now := watchedText(time.Now())
+	rec, err := db.findUserShow(userID, showID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("user_shows")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("show_id", idStr(showID))
+		rec.Set("is_favorited", false)
+		rec.Set("is_archived", false)
+		rec.Set("episodes_seen", 0)
+		rec.Set("followed_at", now)
+		rec.Set("snoozed_until", "")
+	}
+	rec.Set("is_followed", true)
+	rec.Set("updated_at", now)
+	return db.app.Save(rec)
 }
 
 func (db *DB) SearchShows(query string) ([]models.Show, error) {
@@ -497,10 +827,13 @@ func (db *DB) GetFollowedShowsWithTMDB(userID int64) ([]models.UserShow, error) 
 	var shows []models.UserShow
 	for rows.Next() {
 		var us models.UserShow
+		var followedAt, updatedAt string
 		if err := rows.Scan(&us.ID, &us.ExternalID, &us.Name, &us.NameES, &us.NameEN, &us.TMDBID, &us.PosterURL, &us.BackdropURL, &us.Overview, &us.Genres, &us.Status, &us.TotalSeasons,
-			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &us.FollowedAt, &us.UpdatedAt); err != nil {
+			&us.IsFollowed, &us.IsFavorited, &us.IsArchived, &us.EpisodesSeen, &followedAt, &updatedAt); err != nil {
 			return nil, err
 		}
+		us.FollowedAt = parseDBTime(followedAt)
+		us.UpdatedAt = parseDBTime(updatedAt)
 		shows = append(shows, us)
 	}
 	return shows, nil
@@ -534,9 +867,12 @@ func parseDBTime(s string) time.Time {
 		WatchedAtLayout,
 		"2006-01-02T15:04:05Z07:00",
 		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.000Z",
 		"2006-01-02 15:04:05.999999999-07:00",
 		"2006-01-02 15:04:05 -0700 MST",
 		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02 15:04:05.999999999 +0000 UTC",
 	} {
 		if t, err := time.Parse(l, s); err == nil {
 			return t
@@ -546,11 +882,26 @@ func parseDBTime(s string) time.Time {
 }
 
 func (db *DB) InsertEpisode(e models.Episode) error {
-	_, err := db.conn.Exec(`
-		INSERT OR IGNORE INTO episodes (user_id, external_id, show_id, season_number, episode_number, watched, watched_at, runtime)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.UserID, e.ExternalID, e.ShowID, e.SeasonNumber, e.EpisodeNumber, e.Watched, watchedText(e.WatchedAt), e.Runtime)
-	return err
+	_, err := db.findEpisode(e.UserID, e.ShowID, e.SeasonNumber, e.EpisodeNumber)
+	if err == nil {
+		return nil
+	}
+	if !isNoRows(err) {
+		return err
+	}
+	rec, err := db.newRecord("episodes")
+	if err != nil {
+		return err
+	}
+	rec.Set("user_id", idStr(e.UserID))
+	rec.Set("external_id", e.ExternalID)
+	rec.Set("show_id", idStr(e.ShowID))
+	rec.Set("season_number", e.SeasonNumber)
+	rec.Set("episode_number", e.EpisodeNumber)
+	rec.Set("watched", e.Watched)
+	rec.Set("watched_at", watchedText(e.WatchedAt))
+	rec.Set("runtime", e.Runtime)
+	return db.createEpisodeWithoutUserShowBump(rec)
 }
 
 func (db *DB) GetEpisodesByShow(userID, showID int64) ([]models.Episode, error) {
@@ -573,29 +924,54 @@ func (db *DB) GetEpisodesByShow(userID, showID int64) ([]models.Episode, error) 
 }
 
 func (db *DB) MarkEpisodeWatched(userID, showID int64, season, episode int) error {
-	now := time.Now()
-	_, err := db.conn.Exec(`
-		INSERT INTO episodes (user_id, external_id, show_id, season_number, episode_number, watched, watched_at, runtime)
-		VALUES (?, 0, ?, ?, ?, 1, ?, 0)
-		ON CONFLICT(user_id, show_id, season_number, episode_number) DO NOTHING`,
-		userID, showID, season, episode, watchedText(now))
+	_, err := db.findEpisode(userID, showID, season, episode)
+	if err == nil {
+		return nil
+	}
+	if !isNoRows(err) {
+		return err
+	}
+	rec, err := db.newRecord("episodes")
 	if err != nil {
 		return err
 	}
-	_, err = db.conn.Exec("UPDATE user_shows SET episodes_seen = episodes_seen + 1, updated_at = ? WHERE user_id = ? AND show_id = ?", now, userID, showID)
-	return err
+	rec.Set("user_id", idStr(userID))
+	rec.Set("external_id", 0)
+	rec.Set("show_id", idStr(showID))
+	rec.Set("season_number", season)
+	rec.Set("episode_number", episode)
+	rec.Set("watched", true)
+	rec.Set("watched_at", watchedText(time.Now()))
+	rec.Set("runtime", 0)
+	return db.app.Save(rec)
 }
 
 // MarkEpisodeWatchedAt marks an episode watched with a specific date, inserting
 // it if absent or updating the date if already present. Used by the viewing
 // history import when adding a newly-reconciled show.
 func (db *DB) MarkEpisodeWatchedAt(userID, showID int64, season, episode int, at time.Time) error {
-	_, err := db.conn.Exec(`
-		INSERT INTO episodes (user_id, external_id, show_id, season_number, episode_number, watched, watched_at, runtime)
-		VALUES (?, 0, ?, ?, ?, 1, ?, 0)
-		ON CONFLICT(user_id, show_id, season_number, episode_number) DO UPDATE SET watched_at = excluded.watched_at, watched = 1`,
-		userID, showID, season, episode, watchedText(at))
-	return err
+	rec, err := db.findEpisode(userID, showID, season, episode)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("episodes")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("external_id", 0)
+		rec.Set("show_id", idStr(showID))
+		rec.Set("season_number", season)
+		rec.Set("episode_number", episode)
+		rec.Set("watched", true)
+		rec.Set("watched_at", watchedText(at))
+		rec.Set("runtime", 0)
+		return db.createEpisodeWithoutUserShowBump(rec)
+	}
+	rec.Set("watched_at", watchedText(at))
+	rec.Set("watched", true)
+	return db.app.Save(rec)
 }
 
 // FillAiredEpisodes marks a show's episodes as watched for the gaps the user is
@@ -619,7 +995,7 @@ func (db *DB) FillAiredEpisodes(userID, showID int64) (int, error) {
 	seasonWatched := map[int][]watched{}
 	rows, err := db.conn.Query(
 		`SELECT season_number, episode_number, watched_at FROM episodes
-		 WHERE user_id = ? AND show_id = ? AND watched_at IS NOT NULL AND watched_at != ''`, userID, showID)
+		 WHERE user_id = ? AND show_id = ? AND watched_at != ''`, userID, showID)
 	if err != nil {
 		return 0, err
 	}
@@ -670,8 +1046,11 @@ func (db *DB) FillAiredEpisodes(userID, showID int64) (int, error) {
 	if filled > 0 {
 		// MarkEpisodeWatchedAt doesn't touch the denormalized counter; bump it
 		// by the number of newly-added watched episodes.
-		db.conn.Exec("UPDATE user_shows SET episodes_seen = episodes_seen + ?, updated_at = ? WHERE user_id = ? AND show_id = ?",
-			filled, time.Now(), userID, showID)
+		if rec, err := db.findUserShow(userID, showID); err == nil {
+			rec.Set("episodes_seen", rec.GetInt("episodes_seen")+filled)
+			rec.Set("updated_at", watchedText(time.Now()))
+			_ = db.app.Save(rec)
+		}
 	}
 	return filled, nil
 }
@@ -684,87 +1063,143 @@ func abs(n int) int {
 }
 
 func (db *DB) UnmarkEpisodeWatched(userID, showID int64, season, episode int) error {
-	res, err := db.conn.Exec(`
-		DELETE FROM episodes WHERE user_id = ? AND show_id = ? AND season_number = ? AND episode_number = ?`,
-		userID, showID, season, episode)
+	if err := db.conn.Ping(); err != nil {
+		return err
+	}
+	recs, err := db.app.FindRecordsByFilter("episodes",
+		"user_id = {:u} && show_id = {:s} && season_number = {:sn} && episode_number = {:ep}",
+		"", 0, 0, dbx.Params{
+			"u":  idStr(userID),
+			"s":  idStr(showID),
+			"sn": season,
+			"ep": episode,
+		})
 	if err != nil {
 		return err
 	}
-	affected, _ := res.RowsAffected()
-	if affected > 0 {
-		db.conn.Exec("UPDATE user_shows SET episodes_seen = MAX(episodes_seen - 1, 0), updated_at = ? WHERE user_id = ? AND show_id = ?", time.Now(), userID, showID)
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (db *DB) MarkSeasonWatched(userID, showID int64, season, totalEpisodes int) (int, error) {
-	now := time.Now()
+	now := watchedText(time.Now())
 	marked := 0
 	for ep := 1; ep <= totalEpisodes; ep++ {
-		res, err := db.conn.Exec(`
-			INSERT OR IGNORE INTO episodes (user_id, external_id, show_id, season_number, episode_number, watched, watched_at, runtime)
-			VALUES (?, 0, ?, ?, ?, 1, ?, 0)`,
-			userID, showID, season, ep, watchedText(now))
+		if _, err := db.findEpisode(userID, showID, season, ep); err == nil {
+			continue
+		} else if !isNoRows(err) {
+			continue
+		}
+		rec, err := db.newRecord("episodes")
 		if err != nil {
 			continue
 		}
-		affected, _ := res.RowsAffected()
-		marked += int(affected)
-	}
-	if marked > 0 {
-		db.conn.Exec("UPDATE user_shows SET episodes_seen = episodes_seen + ?, updated_at = ? WHERE user_id = ? AND show_id = ?", marked, now, userID, showID)
+		rec.Set("user_id", idStr(userID))
+		rec.Set("external_id", 0)
+		rec.Set("show_id", idStr(showID))
+		rec.Set("season_number", season)
+		rec.Set("episode_number", ep)
+		rec.Set("watched", true)
+		rec.Set("watched_at", now)
+		rec.Set("runtime", 0)
+		if err := db.app.Save(rec); err != nil {
+			continue
+		}
+		marked++
 	}
 	return marked, nil
 }
 
 func (db *DB) UnmarkSeasonWatched(userID, showID int64, season int) (int, error) {
-	res, err := db.conn.Exec(
-		"DELETE FROM episodes WHERE user_id = ? AND show_id = ? AND season_number = ?",
-		userID, showID, season)
+	if err := db.conn.Ping(); err != nil {
+		return 0, err
+	}
+	recs, err := db.app.FindRecordsByFilter("episodes",
+		"user_id = {:u} && show_id = {:s} && season_number = {:sn}",
+		"", 0, 0, dbx.Params{
+			"u":  idStr(userID),
+			"s":  idStr(showID),
+			"sn": season,
+		})
 	if err != nil {
 		return 0, err
 	}
-	removed, _ := res.RowsAffected()
-	if removed > 0 {
-		db.conn.Exec("UPDATE user_shows SET episodes_seen = MAX(episodes_seen - ?, 0), updated_at = ? WHERE user_id = ? AND show_id = ?", removed, time.Now(), userID, showID)
+	removed := 0
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return removed, err
+		}
+		removed++
 	}
-	return int(removed), nil
+	return removed, nil
 }
 
 func (db *DB) GetShowProgress(userID, showID int64) (models.ShowProgress, error) {
 	var p models.ShowProgress
+	var updatedAt string
 	err := db.conn.QueryRow(`
 		SELECT show_id, season_number, episode_number, watched_at
 		FROM episodes WHERE user_id = ? AND show_id = ? AND watched = 1
 		ORDER BY season_number DESC, episode_number DESC LIMIT 1`, userID, showID).
-		Scan(&p.ShowID, &p.LastSeasonNumber, &p.LastEpisodeNumber, &p.UpdatedAt)
+		Scan(&p.ShowID, &p.LastSeasonNumber, &p.LastEpisodeNumber, &updatedAt)
 	if err == nil {
 		p.ShowName = "from_episodes"
+		p.UpdatedAt = parseDBTime(updatedAt)
 		return p, nil
 	}
 	err = db.conn.QueryRow("SELECT show_id, show_name, last_season_number, last_episode_number, last_episode_id, updated_at FROM show_progress WHERE user_id = ? AND show_id = ?", userID, showID).
-		Scan(&p.ShowID, &p.ShowName, &p.LastSeasonNumber, &p.LastEpisodeNumber, &p.LastEpisodeID, &p.UpdatedAt)
+		Scan(&p.ShowID, &p.ShowName, &p.LastSeasonNumber, &p.LastEpisodeNumber, &p.LastEpisodeID, &updatedAt)
+	p.UpdatedAt = parseDBTime(updatedAt)
 	return p, err
 }
 
 // --- Movies (shared catalog + per-user watch) ---
 
 func (db *DB) UpsertMovie(m models.Movie) (int64, error) {
-	_, err := db.conn.Exec(`
-		INSERT INTO movies (external_id, name, tmdb_id, poster_url, overview, genres, runtime, release_date)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(external_id) DO UPDATE SET
-			name=COALESCE(NULLIF(excluded.name, ''), movies.name),
-			tmdb_id=MAX(movies.tmdb_id, excluded.tmdb_id),
-			poster_url=COALESCE(NULLIF(excluded.poster_url, ''), movies.poster_url),
-			release_date=COALESCE(NULLIF(excluded.release_date, ''), movies.release_date)`,
-		m.ExternalID, m.Name, m.TMDBID, m.PosterURL, m.Overview, m.Genres, m.Runtime, m.ReleaseDate)
-	if err != nil {
+	rec, err := db.app.FindFirstRecordByFilter("movies", "external_id = {:e}", dbx.Params{"e": m.ExternalID})
+	if err != nil && !isNoRows(err) {
 		return 0, err
 	}
-	var id int64
-	db.conn.QueryRow("SELECT id FROM movies WHERE external_id = ?", m.ExternalID).Scan(&id)
-	return id, nil
+	if isNoRows(err) {
+		rec, err = db.newRecord("movies")
+		if err != nil {
+			return 0, err
+		}
+		rec.Set("external_id", m.ExternalID)
+		rec.Set("name", m.Name)
+		rec.Set("name_es", "")
+		rec.Set("name_en", "")
+		rec.Set("tmdb_id", m.TMDBID)
+		rec.Set("poster_url", m.PosterURL)
+		rec.Set("overview", m.Overview)
+		rec.Set("overview_en", "")
+		rec.Set("genres", m.Genres)
+		rec.Set("genres_en", "")
+		rec.Set("runtime", m.Runtime)
+		rec.Set("release_date", m.ReleaseDate)
+		rec.Set("providers", "")
+	} else {
+		if m.Name != "" {
+			rec.Set("name", m.Name)
+		}
+		if m.TMDBID > rec.GetInt("tmdb_id") {
+			rec.Set("tmdb_id", m.TMDBID)
+		}
+		if m.PosterURL != "" {
+			rec.Set("poster_url", m.PosterURL)
+		}
+		if m.ReleaseDate != "" {
+			rec.Set("release_date", m.ReleaseDate)
+		}
+	}
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 func (db *DB) GetMovie(id int64) (models.Movie, error) {
@@ -774,27 +1209,45 @@ func (db *DB) GetMovie(id int64) (models.Movie, error) {
 	return m, err
 }
 
+func (db *DB) findUserMovie(userID, movieID int64) (*core.Record, error) {
+	return db.app.FindFirstRecordByFilter("user_movies",
+		"user_id = {:u} && movie_id = {:m}",
+		dbx.Params{"u": idStr(userID), "m": idStr(movieID)})
+}
+
 func (db *DB) IsMovieWatched(userID, movieID int64) bool {
-	var watchedAt *string
-	db.conn.QueryRow("SELECT watched_at FROM user_movies WHERE user_id = ? AND movie_id = ?", userID, movieID).Scan(&watchedAt)
-	return watchedAt != nil
+	rec, err := db.findUserMovie(userID, movieID)
+	if err != nil {
+		return false
+	}
+	return rec.GetString("watched_at") != ""
 }
 
 // GetMovieWatchedAt returns the watched time of a movie for the user, if any.
 func (db *DB) GetMovieWatchedAt(userID, movieID int64) (time.Time, bool) {
-	var wa sql.NullString
-	err := db.conn.QueryRow("SELECT watched_at FROM user_movies WHERE user_id = ? AND movie_id = ?", userID, movieID).Scan(&wa)
-	if err != nil || !wa.Valid || wa.String == "" {
+	rec, err := db.findUserMovie(userID, movieID)
+	if err != nil || rec.GetString("watched_at") == "" {
 		return time.Time{}, false
 	}
-	t := parseDBTime(wa.String)
+	t := parseDBTime(rec.GetString("watched_at"))
 	return t, !t.IsZero()
 }
 
 func (db *DB) MarkMovieWatched(userID, movieID int64, watchedAt time.Time) error {
-	_, err := db.conn.Exec(`INSERT INTO user_movies (user_id, movie_id, watched_at) VALUES (?, ?, ?)
-		ON CONFLICT(user_id, movie_id) DO UPDATE SET watched_at = excluded.watched_at`, userID, movieID, watchedText(watchedAt))
-	return err
+	rec, err := db.findUserMovie(userID, movieID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("user_movies")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("movie_id", idStr(movieID))
+	}
+	rec.Set("watched_at", watchedText(watchedAt))
+	return db.app.Save(rec)
 }
 
 // GetEpisodeWatchedAt returns the watched_at text for a specific episode (empty if not watched).
@@ -808,30 +1261,57 @@ func (db *DB) GetEpisodeWatchedAt(userID, showID int64, season, episode int) str
 // UpdateEpisodeWatchedAt sets the watched date/time of an already-watched
 // episode (scoped to the user). Returns the number of rows affected.
 func (db *DB) UpdateEpisodeWatchedAt(userID, showID int64, season, episode int, at time.Time) (int64, error) {
-	res, err := db.conn.Exec(
-		`UPDATE episodes SET watched_at = ? WHERE user_id = ? AND show_id = ? AND season_number = ? AND episode_number = ?`,
-		watchedText(at), userID, showID, season, episode)
-	if err != nil {
+	if err := db.conn.Ping(); err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	rec, err := db.findEpisode(userID, showID, season, episode)
+	if err != nil {
+		if isNoRows(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	rec.Set("watched_at", watchedText(at))
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 func (db *DB) AddMovieToLibrary(userID, movieID int64) error {
-	_, err := db.conn.Exec(`INSERT INTO user_movies (user_id, movie_id) VALUES (?, ?)
-		ON CONFLICT(user_id, movie_id) DO NOTHING`, userID, movieID)
-	return err
+	_, err := db.findUserMovie(userID, movieID)
+	if err == nil {
+		return nil
+	}
+	if !isNoRows(err) {
+		return err
+	}
+	rec, err := db.newRecord("user_movies")
+	if err != nil {
+		return err
+	}
+	rec.Set("user_id", idStr(userID))
+	rec.Set("movie_id", idStr(movieID))
+	rec.Set("watched_at", "")
+	return db.app.Save(rec)
 }
 
 func (db *DB) UnmarkMovieWatched(userID, movieID int64) error {
-	_, err := db.conn.Exec(`UPDATE user_movies SET watched_at = NULL WHERE user_id = ? AND movie_id = ?`, userID, movieID)
-	return err
+	rec, err := db.findUserMovie(userID, movieID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("watched_at", "")
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetUserMoviesUnwatched(userID int64) ([]models.UserMovie, error) {
 	rows, err := db.conn.Query(`SELECT m.id, m.external_id, m.name, m.name_es, m.name_en, m.tmdb_id, m.poster_url, m.overview, m.overview_en, m.genres, m.genres_en, m.runtime
 		FROM user_movies um JOIN movies m ON m.id = um.movie_id
-		WHERE um.user_id = ? AND um.watched_at IS NULL ORDER BY m.name ASC`, userID)
+		WHERE um.user_id = ? AND um.watched_at = '' ORDER BY m.name ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -858,7 +1338,7 @@ func (db *DB) GetUserMoviesSorted(userID int64, sort string) ([]models.UserMovie
 
 	rows, err := db.conn.Query(`SELECT m.id, m.external_id, m.name, m.name_es, m.name_en, m.tmdb_id, m.poster_url, m.overview, m.overview_en, m.genres, m.genres_en, m.runtime, um.watched_at
 		FROM user_movies um JOIN movies m ON m.id = um.movie_id
-		WHERE um.user_id = ? AND um.watched_at IS NOT NULL `+orderClause, userID)
+		WHERE um.user_id = ? AND um.watched_at != '' `+orderClause, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -877,19 +1357,36 @@ func (db *DB) GetUserMoviesSorted(userID int64, sort string) ([]models.UserMovie
 }
 
 func (db *DB) UpdateMovieTMDB(id int64, tmdbID int, posterURL, overview, genres string, runtime int) error {
-	_, err := db.conn.Exec(`UPDATE movies SET tmdb_id=?, poster_url=?, overview=?, genres=?, runtime=? WHERE id=?`,
-		tmdbID, posterURL, overview, genres, runtime, id)
-	return err
+	rec, err := db.app.FindRecordById("movies", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("tmdb_id", tmdbID)
+	rec.Set("poster_url", posterURL)
+	rec.Set("overview", overview)
+	rec.Set("genres", genres)
+	rec.Set("runtime", runtime)
+	return db.app.Save(rec)
 }
 
 func (db *DB) UpdateMovieTMDBEN(id int64, overviewEN, genresEN string) error {
-	_, err := db.conn.Exec(`UPDATE movies SET overview_en=?, genres_en=? WHERE id=?`, overviewEN, genresEN, id)
-	return err
+	rec, err := db.app.FindRecordById("movies", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("overview_en", overviewEN)
+	rec.Set("genres_en", genresEN)
+	return db.app.Save(rec)
 }
 
 func (db *DB) UpdateMovieTMDBNames(id int64, nameES, nameEN string) error {
-	_, err := db.conn.Exec(`UPDATE movies SET name_es=?, name_en=? WHERE id=?`, nameES, nameEN, id)
-	return err
+	rec, err := db.app.FindRecordById("movies", idStr(id))
+	if err != nil {
+		return err
+	}
+	rec.Set("name_es", nameES)
+	rec.Set("name_en", nameEN)
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetMoviesWithoutTMDB() ([]models.Movie, error) {
@@ -911,17 +1408,35 @@ func (db *DB) GetMoviesWithoutTMDB() ([]models.Movie, error) {
 
 func (db *DB) AddMovieFromTMDB(tmdbID int, name, posterURL, overview, genres string, runtime int) (int64, error) {
 	extID := fmt.Sprintf("tmdb-%d", tmdbID)
-	_, err := db.conn.Exec(`
-		INSERT INTO movies (external_id, name, tmdb_id, poster_url, overview, genres, runtime)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(external_id) DO UPDATE SET name=excluded.name, tmdb_id=excluded.tmdb_id, poster_url=excluded.poster_url`,
-		extID, name, tmdbID, posterURL, overview, genres, runtime)
-	if err != nil {
+	rec, err := db.app.FindFirstRecordByFilter("movies", "external_id = {:e}", dbx.Params{"e": extID})
+	if err != nil && !isNoRows(err) {
 		return 0, err
 	}
-	var id int64
-	db.conn.QueryRow("SELECT id FROM movies WHERE external_id = ?", extID).Scan(&id)
-	return id, nil
+	if isNoRows(err) {
+		rec, err = db.newRecord("movies")
+		if err != nil {
+			return 0, err
+		}
+		rec.Set("external_id", extID)
+		rec.Set("name", name)
+		rec.Set("name_es", "")
+		rec.Set("name_en", "")
+		rec.Set("overview", overview)
+		rec.Set("overview_en", "")
+		rec.Set("genres", genres)
+		rec.Set("genres_en", "")
+		rec.Set("runtime", runtime)
+		rec.Set("release_date", "")
+		rec.Set("providers", "")
+	} else {
+		rec.Set("name", name)
+	}
+	rec.Set("tmdb_id", tmdbID)
+	rec.Set("poster_url", posterURL)
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 func (db *DB) SearchMovies(query string) ([]models.Movie, error) {
@@ -945,22 +1460,75 @@ func (db *DB) SearchMovies(query string) ([]models.Movie, error) {
 
 // --- Watch Stats (per-user) ---
 
+func (db *DB) findWatchStat(userID int64, period string) (*core.Record, error) {
+	return db.app.FindFirstRecordByFilter("watch_stats",
+		"user_id = {:u} && period = {:p}",
+		dbx.Params{"u": idStr(userID), "p": period})
+}
+
 func (db *DB) UpsertWatchStats(userID int64, s models.WatchStats) error {
-	_, err := db.conn.Exec(`
-		INSERT INTO watch_stats (user_id, period, count, runtime)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(user_id, period) DO UPDATE SET count=excluded.count, runtime=excluded.runtime`,
-		userID, s.Period, s.Count, s.Runtime)
-	return err
+	rec, err := db.findWatchStat(userID, s.Period)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("watch_stats")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("period", s.Period)
+	}
+	rec.Set("count", s.Count)
+	rec.Set("runtime", s.Runtime)
+	return db.app.Save(rec)
 }
 
 func (db *DB) IncrementWatchStats(userID int64, count int) {
 	period := fmt.Sprintf("month-%s", time.Now().Format("2006-01"))
-	db.conn.Exec(`
-		INSERT INTO watch_stats (user_id, period, count, runtime)
-		VALUES (?, ?, ?, 0)
-		ON CONFLICT(user_id, period) DO UPDATE SET count = count + ?`,
-		userID, period, count, count)
+	rec, err := db.findWatchStat(userID, period)
+	if err != nil && !isNoRows(err) {
+		return
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("watch_stats")
+		if err != nil {
+			return
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("period", period)
+		rec.Set("count", count)
+		rec.Set("runtime", 0)
+	} else {
+		rec.Set("count", rec.GetInt("count")+count)
+	}
+	_ = db.app.Save(rec)
+}
+
+// mergeWatchStatsMax upserts a watch_stats row taking the higher count/runtime.
+func (db *DB) mergeWatchStatsMax(userID int64, period string, count, runtime int) error {
+	rec, err := db.findWatchStat(userID, period)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("watch_stats")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("period", period)
+		rec.Set("count", count)
+		rec.Set("runtime", runtime)
+		return db.app.Save(rec)
+	}
+	if count > rec.GetInt("count") {
+		rec.Set("count", count)
+	}
+	if runtime > rec.GetInt("runtime") {
+		rec.Set("runtime", runtime)
+	}
+	return db.app.Save(rec)
 }
 
 // RecalcWatchStats rebuilds watch_stats from actual episodes and movies in the DB.
@@ -968,40 +1536,48 @@ func (db *DB) IncrementWatchStats(userID int64, count int) {
 func (db *DB) RecalcWatchStats(userID int64) error {
 	// Recalc from episodes (group by month) — use higher of CSV vs DB count
 	// Note: watched_at is stored in Go format "2006-01-02 15:04:05 ..." so we use substr
-	_, err := db.conn.Exec(`
-		INSERT INTO watch_stats (user_id, period, count, runtime)
-		SELECT ?, 'month-' || substr(watched_at, 1, 7), COUNT(*), COALESCE(SUM(runtime), 0)
-		FROM episodes
-		WHERE user_id = ? AND watched_at IS NOT NULL AND substr(watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
-		GROUP BY substr(watched_at, 1, 7)
-		ON CONFLICT(user_id, period) DO UPDATE SET
-			count = MAX(count, excluded.count),
-			runtime = MAX(runtime, excluded.runtime)`,
-		userID, userID)
-	if err != nil {
-		return err
-	}
-
-	// Add movies (always additive on top of episode counts)
-	// Read all rows first to avoid holding connection during Exec (MaxOpenConns=1)
-	type movieStat struct {
+	type periodStat struct {
 		period  string
 		count   int
 		runtime int
 	}
+	epRows, err := db.conn.Query(`
+		SELECT 'month-' || substr(watched_at, 1, 7) AS period, COUNT(*), COALESCE(SUM(runtime), 0)
+		FROM episodes
+		WHERE user_id = ? AND watched_at != '' AND substr(watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+		GROUP BY substr(watched_at, 1, 7)`, userID)
+	if err != nil {
+		return err
+	}
+	var epStats []periodStat
+	for epRows.Next() {
+		var ps periodStat
+		if err := epRows.Scan(&ps.period, &ps.count, &ps.runtime); err == nil {
+			epStats = append(epStats, ps)
+		}
+	}
+	epRows.Close()
+	for _, ps := range epStats {
+		if err := db.mergeWatchStatsMax(userID, ps.period, ps.count, ps.runtime); err != nil {
+			return err
+		}
+	}
+
+	// Add movies (always additive on top of episode counts)
+	// Read all rows first to avoid holding connection during Exec (MaxOpenConns=1)
 	rows, err := db.conn.Query(`
 		SELECT 'month-' || substr(um.watched_at, 1, 7) AS period, COUNT(*) AS cnt, COALESCE(SUM(m.runtime), 0) AS rt
 		FROM user_movies um
 		JOIN movies m ON m.id = um.movie_id
-		WHERE um.user_id = ? AND um.watched_at IS NOT NULL AND substr(um.watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+		WHERE um.user_id = ? AND um.watched_at != '' AND substr(um.watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
 		GROUP BY substr(um.watched_at, 1, 7)`,
 		userID)
 	if err != nil {
 		return err
 	}
-	var movieStats []movieStat
+	var movieStats []periodStat
 	for rows.Next() {
-		var ms movieStat
+		var ms periodStat
 		if err := rows.Scan(&ms.period, &ms.count, &ms.runtime); err != nil {
 			continue
 		}
@@ -1010,14 +1586,41 @@ func (db *DB) RecalcWatchStats(userID int64) error {
 	rows.Close()
 
 	for _, ms := range movieStats {
-		db.conn.Exec(`
-			INSERT INTO watch_stats (user_id, period, count, runtime)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(user_id, period) DO UPDATE SET count = count + ?, runtime = runtime + ?`,
-			userID, ms.period, ms.count, ms.runtime, ms.count, ms.runtime)
+		rec, err := db.findWatchStat(userID, ms.period)
+		if err != nil && !isNoRows(err) {
+			return err
+		}
+		if isNoRows(err) {
+			rec, err = db.newRecord("watch_stats")
+			if err != nil {
+				return err
+			}
+			rec.Set("user_id", idStr(userID))
+			rec.Set("period", ms.period)
+			rec.Set("count", ms.count)
+			rec.Set("runtime", ms.runtime)
+		} else {
+			rec.Set("count", rec.GetInt("count")+ms.count)
+			rec.Set("runtime", rec.GetInt("runtime")+ms.runtime)
+		}
+		if err := db.app.Save(rec); err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+func isMonthPeriod(period string) bool {
+	if !strings.HasPrefix(period, "month-") || len(period) < 11 {
+		return false
+	}
+	for i := 6; i < 10; i++ {
+		if period[i] < '0' || period[i] > '9' {
+			return false
+		}
+	}
+	return period[10] == '-'
 }
 
 // SyncWatchStatsFromDB updates watch_stats to include per-month totals derived
@@ -1028,7 +1631,19 @@ func (db *DB) RecalcWatchStats(userID int64) error {
 func (db *DB) SyncWatchStatsFromDB(userID int64) error {
 	// Remove stale/malformed month periods (e.g. "month-" produced by older
 	// imports from empty watched_at values) so they don't show as a NaN year.
-	db.conn.Exec(`DELETE FROM watch_stats WHERE user_id = ? AND period LIKE 'month-%' AND period NOT GLOB 'month-[0-9][0-9][0-9][0-9]-*'`, userID)
+	statRecs, err := db.app.FindRecordsByFilter("watch_stats",
+		"user_id = {:u}", "", 0, 0, dbx.Params{"u": idStr(userID)})
+	if err != nil {
+		return err
+	}
+	for _, rec := range statRecs {
+		period := rec.GetString("period")
+		if strings.HasPrefix(period, "month-") && !isMonthPeriod(period) {
+			if err := db.app.Delete(rec); err != nil {
+				return err
+			}
+		}
+	}
 
 	type stat struct {
 		period  string
@@ -1039,12 +1654,12 @@ func (db *DB) SyncWatchStatsFromDB(userID int64) error {
 		SELECT period, SUM(c) AS cnt, SUM(rt) AS rt FROM (
 			SELECT 'month-' || substr(watched_at, 1, 7) AS period, COUNT(*) AS c, COALESCE(SUM(runtime), 0) AS rt
 			FROM episodes
-			WHERE user_id = ? AND watched_at IS NOT NULL AND substr(watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+			WHERE user_id = ? AND watched_at != '' AND substr(watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
 			GROUP BY substr(watched_at, 1, 7)
 			UNION ALL
 			SELECT 'month-' || substr(um.watched_at, 1, 7) AS period, COUNT(*) AS c, COALESCE(SUM(m.runtime), 0) AS rt
 			FROM user_movies um JOIN movies m ON m.id = um.movie_id
-			WHERE um.user_id = ? AND um.watched_at IS NOT NULL AND substr(um.watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+			WHERE um.user_id = ? AND um.watched_at != '' AND substr(um.watched_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
 			GROUP BY substr(um.watched_at, 1, 7)
 		) GROUP BY period`, userID, userID)
 	if err != nil {
@@ -1063,13 +1678,7 @@ func (db *DB) SyncWatchStatsFromDB(userID int64) error {
 		return err
 	}
 	for _, s := range stats {
-		if _, err := db.conn.Exec(`
-			INSERT INTO watch_stats (user_id, period, count, runtime)
-			VALUES (?, ?, ?, ?)
-			ON CONFLICT(user_id, period) DO UPDATE SET
-				count = MAX(count, excluded.count),
-				runtime = MAX(runtime, excluded.runtime)`,
-			userID, s.period, s.count, s.runtime); err != nil {
+		if err := db.mergeWatchStatsMax(userID, s.period, s.count, s.runtime); err != nil {
 			return err
 		}
 	}
@@ -1096,16 +1705,26 @@ func (db *DB) GetUserWatchStats(userID int64) ([]models.WatchStats, error) {
 // --- Show Progress (per-user) ---
 
 func (db *DB) UpsertShowProgress(userID int64, p models.ShowProgress) error {
-	_, err := db.conn.Exec(`
-		INSERT INTO show_progress (user_id, show_id, show_name, last_season_number, last_episode_number, last_episode_id, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, show_id) DO UPDATE SET
-			last_season_number=excluded.last_season_number,
-			last_episode_number=excluded.last_episode_number,
-			last_episode_id=excluded.last_episode_id,
-			updated_at=excluded.updated_at`,
-		userID, p.ShowID, p.ShowName, p.LastSeasonNumber, p.LastEpisodeNumber, p.LastEpisodeID, p.UpdatedAt)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("show_progress",
+		"user_id = {:u} && show_id = {:s}",
+		dbx.Params{"u": idStr(userID), "s": idStr(p.ShowID)})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("show_progress")
+		if err != nil {
+			return err
+		}
+		rec.Set("user_id", idStr(userID))
+		rec.Set("show_id", idStr(p.ShowID))
+		rec.Set("show_name", p.ShowName)
+	}
+	rec.Set("last_season_number", p.LastSeasonNumber)
+	rec.Set("last_episode_number", p.LastEpisodeNumber)
+	rec.Set("last_episode_id", p.LastEpisodeID)
+	rec.Set("updated_at", watchedText(p.UpdatedAt))
+	return db.app.Save(rec)
 }
 
 // --- Dashboard Stats (per-user) ---
@@ -1142,20 +1761,41 @@ type CachedUpcoming struct {
 }
 
 func (db *DB) UpsertUpcomingCache(showID int64, showName, posterURL, episodeName string, season, episode int, airDate, overview string) error {
-	_, err := db.conn.Exec(`
-		INSERT INTO upcoming_cache (show_id, show_name, poster_url, episode_name, season_number, episode_number, air_date, overview, fetched_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-		ON CONFLICT(show_id) DO UPDATE SET
-			show_name=excluded.show_name, poster_url=excluded.poster_url, episode_name=excluded.episode_name,
-			season_number=excluded.season_number, episode_number=excluded.episode_number,
-			air_date=excluded.air_date, overview=excluded.overview, fetched_at=CURRENT_TIMESTAMP`,
-		showID, showName, posterURL, episodeName, season, episode, airDate, overview)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("upcoming_cache",
+		"show_id = {:s}", dbx.Params{"s": idStr(showID)})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("upcoming_cache")
+		if err != nil {
+			return err
+		}
+		rec.Set("show_id", idStr(showID))
+	}
+	rec.Set("show_name", showName)
+	rec.Set("poster_url", posterURL)
+	rec.Set("episode_name", episodeName)
+	rec.Set("season_number", season)
+	rec.Set("episode_number", episode)
+	rec.Set("air_date", airDate)
+	rec.Set("overview", overview)
+	rec.Set("fetched_at", watchedText(time.Now()))
+	return db.app.Save(rec)
 }
 
 func (db *DB) DeleteUpcomingCache(showID int64) error {
-	_, err := db.conn.Exec("DELETE FROM upcoming_cache WHERE show_id = ?", showID)
-	return err
+	recs, err := db.app.FindRecordsByFilter("upcoming_cache",
+		"show_id = {:s}", "", 0, 0, dbx.Params{"s": idStr(showID)})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *DB) GetUpcomingCacheForUser(userID int64) ([]CachedUpcoming, error) {
@@ -1217,24 +1857,54 @@ func (db *DB) GetAllMoviesWithTMDB() ([]models.Movie, error) {
 // --- Season Episodes Cache ---
 
 func (db *DB) UpsertSeasonEpisodes(showID int64, seasonNumber, episodeCount int) error {
-	_, err := db.conn.Exec(`INSERT INTO season_episodes (show_id, season_number, episode_count) VALUES (?, ?, ?)
-		ON CONFLICT(show_id, season_number) DO UPDATE SET episode_count = excluded.episode_count`,
-		showID, seasonNumber, episodeCount)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("season_episodes",
+		"show_id = {:s} && season_number = {:n}",
+		dbx.Params{"s": idStr(showID), "n": seasonNumber})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("season_episodes")
+		if err != nil {
+			return err
+		}
+		rec.Set("show_id", idStr(showID))
+		rec.Set("season_number", seasonNumber)
+	}
+	rec.Set("episode_count", episodeCount)
+	return db.app.Save(rec)
 }
 
 // ClearSeasonEpisodes removes all cached season episode counts for a show. Used
 // before re-populating on refresh so seasons that no longer exist (e.g. leftover
 // from a previous wrong TMDB match) are dropped.
 func (db *DB) ClearSeasonEpisodes(showID int64) error {
-	_, err := db.conn.Exec("DELETE FROM season_episodes WHERE show_id = ?", showID)
-	return err
+	recs, err := db.app.FindRecordsByFilter("season_episodes",
+		"show_id = {:s}", "", 0, 0, dbx.Params{"s": idStr(showID)})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ClearEpisodeDetails removes all cached episode details for a show (same reason).
 func (db *DB) ClearEpisodeDetails(showID int64) error {
-	_, err := db.conn.Exec("DELETE FROM episode_details WHERE show_id = ?", showID)
-	return err
+	recs, err := db.app.FindRecordsByFilter("episode_details",
+		"show_id = {:s}", "", 0, 0, dbx.Params{"s": idStr(showID)})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (db *DB) GetSeasonEpisodes(showID int64) (map[int]int, error) {
@@ -1279,147 +1949,230 @@ type MovieStats struct {
 
 func (db *DB) GetMovieStats(userID int64) (MovieStats, error) {
 	var s MovieStats
-	db.conn.QueryRow(`SELECT COUNT(*), COALESCE(SUM(m.runtime), 0) FROM user_movies um JOIN movies m ON m.id = um.movie_id WHERE um.user_id = ? AND um.watched_at IS NOT NULL`, userID).Scan(&s.TotalMovies, &s.TotalRuntime)
+	db.conn.QueryRow(`SELECT COUNT(*), COALESCE(SUM(m.runtime), 0) FROM user_movies um JOIN movies m ON m.id = um.movie_id WHERE um.user_id = ? AND um.watched_at != ''`, userID).Scan(&s.TotalMovies, &s.TotalRuntime)
 	return s, nil
 }
 
-// --- Sessions ---
+// --- Auth tokens (PocketBase auth collection) ---
 
-func (db *DB) CreateSession(token string, userID int64, expiresAt time.Time) error {
-	_, err := db.conn.Exec(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`, token, userID, expiresAt)
-	return err
+func (db *DB) CreateAuthToken(userID int64) (string, error) {
+	rec, err := db.app.FindRecordById("users", strconv.FormatInt(int64(userID), 10))
+	if err != nil {
+		return "", err
+	}
+	return rec.NewAuthToken()
 }
 
-func (db *DB) GetSession(token string) (int64, bool) {
-	var userID int64
-	err := db.conn.QueryRow(`SELECT user_id FROM sessions WHERE token = ? AND expires_at > ?`, token, time.Now()).Scan(&userID)
-	if err != nil {
+func (db *DB) ValidateAuthToken(token string) (int64, bool) {
+	rec, err := db.app.FindAuthRecordByToken(token, core.TokenTypeAuth)
+	if err != nil || rec == nil || rec.Collection().Name != "users" {
 		return 0, false
 	}
-	return userID, true
+	id, err := strconv.ParseInt(rec.Id, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	if db.IsUserBlocked(id) {
+		return 0, false
+	}
+	return id, true
 }
 
-func (db *DB) DeleteSession(token string) error {
-	_, err := db.conn.Exec(`DELETE FROM sessions WHERE token = ?`, token)
-	return err
-}
-
-func (db *DB) CleanExpiredSessions() error {
-	_, err := db.conn.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, time.Now())
-	return err
+func (db *DB) DeleteAuthToken(token string) error {
+	// PocketBase auth tokens are stateless JWTs; logout clears the cookie.
+	return nil
 }
 
 // --- Users: Email & Password ---
 
 func (db *DB) GetUserByEmail(email string) (models.User, error) {
 	var u models.User
-	err := db.conn.QueryRow("SELECT id, username, email, password_hash, created_at FROM users WHERE email = ?", email).
-		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.CreatedAt)
+	var created string
+	err := db.conn.QueryRow("SELECT id, username, email, password AS password_hash, created FROM users WHERE email = ?", email).
+		Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &created)
+	u.CreatedAt = parseDBTime(created)
 	return u, err
 }
 
 func (db *DB) UpdateUserEmail(userID int64, email string) error {
-	_, err := db.conn.Exec("UPDATE users SET email = ? WHERE id = ?", email, userID)
-	return err
+	rec, err := db.app.FindRecordById("users", idStr(userID))
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	oldTokenKey := rec.TokenKey()
+	rec.Set("email", email)
+	if err := db.app.SaveNoValidate(rec); err != nil {
+		return err
+	}
+	// Preserve the existing auth token key so already-issued sessions stay valid.
+	rec.Set("tokenKey", oldTokenKey)
+	return db.app.SaveNoValidate(rec)
 }
 
 func (db *DB) UpdateUserPassword(userID int64, passwordHash string) error {
-	_, err := db.conn.Exec("UPDATE users SET password_hash = ? WHERE id = ?", passwordHash, userID)
-	return err
+	rec, err := db.app.FindRecordById("users", strconv.FormatInt(userID, 10))
+	if err != nil {
+		return err
+	}
+	setRecordPassword(rec, passwordHash)
+	return db.app.SaveNoValidate(rec)
 }
 
 // --- Magic Links ---
 
 func (db *DB) CreateMagicLink(token string, userID int64, purpose string, expiresAt time.Time) error {
-	_, err := db.conn.Exec(`INSERT INTO magic_links (token, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)`, token, userID, purpose, expiresAt)
-	return err
+	rec, err := db.newRecord("magic_links")
+	if err != nil {
+		return err
+	}
+	rec.Set("token", token)
+	rec.Set("user_id", idStr(userID))
+	rec.Set("purpose", purpose)
+	rec.Set("expires_at", watchedText(expiresAt))
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetMagicLink(token string) (int64, string, bool) {
-	var userID int64
-	var purpose string
-	err := db.conn.QueryRow(`SELECT user_id, purpose FROM magic_links WHERE token = ? AND expires_at > ?`, token, time.Now()).Scan(&userID, &purpose)
+	rec, err := db.app.FindFirstRecordByFilter("magic_links",
+		"token = {:t} && expires_at > {:now}",
+		dbx.Params{"t": token, "now": watchedText(time.Now())})
 	if err != nil {
 		return 0, "", false
 	}
-	return userID, purpose, true
+	userID, err := strconv.ParseInt(rec.GetString("user_id"), 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	return userID, rec.GetString("purpose"), true
 }
 
 func (db *DB) DeleteMagicLink(token string) error {
-	_, err := db.conn.Exec(`DELETE FROM magic_links WHERE token = ?`, token)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("magic_links", "token = {:t}", dbx.Params{"t": token})
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	return db.app.Delete(rec)
 }
 
 func (db *DB) CleanExpiredMagicLinks() error {
-	_, err := db.conn.Exec(`DELETE FROM magic_links WHERE expires_at <= ?`, time.Now())
-	return err
+	recs, err := db.app.FindRecordsByFilter("magic_links",
+		"expires_at <= {:now}", "", 0, 0,
+		dbx.Params{"now": watchedText(time.Now())})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if err := db.app.Delete(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Invitations ---
 
 // Invitation represents a pending or accepted user invitation.
 type Invitation struct {
-	ID        int64
-	Email     string
-	Token     string
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	Accepted  bool
+	ID        int64     `json:"id"`
+	Email     string    `json:"email"`
+	Token     string    `json:"token"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Accepted  bool      `json:"accepted"`
 }
 
 func (db *DB) CreateInvitation(email, token string, expiresAt time.Time) (int64, error) {
-	res, err := db.conn.Exec(`INSERT INTO invitations (email, token, expires_at) VALUES (?, ?, ?)`, email, token, expiresAt)
+	rec, err := db.newRecord("invitations")
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	rec.Set("email", email)
+	rec.Set("token", token)
+	rec.Set("created_at", watchedText(time.Now()))
+	rec.Set("expires_at", watchedText(expiresAt))
+	rec.Set("accepted_at", "")
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 // GetInvitation returns the email for a valid (not accepted, not expired) invitation token.
 func (db *DB) GetInvitation(token string) (string, bool) {
-	var email string
-	err := db.conn.QueryRow(`SELECT email FROM invitations WHERE token = ? AND accepted_at IS NULL AND expires_at > ?`, token, time.Now()).Scan(&email)
+	rec, err := db.app.FindFirstRecordByFilter("invitations",
+		"token = {:t} && accepted_at = '' && expires_at > {:now}",
+		dbx.Params{"t": token, "now": watchedText(time.Now())})
 	if err != nil {
 		return "", false
 	}
-	return email, true
+	return rec.GetString("email"), true
 }
 
 // AcceptInvitation marks an invitation as accepted so its token can no longer be used.
 func (db *DB) AcceptInvitation(token string) error {
-	_, err := db.conn.Exec(`UPDATE invitations SET accepted_at = ? WHERE token = ?`, time.Now(), token)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("invitations", "token = {:t}", dbx.Params{"t": token})
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	rec.Set("accepted_at", watchedText(time.Now()))
+	return db.app.Save(rec)
 }
 
 // ListPendingInvitations returns invitations that are neither accepted nor expired.
 func (db *DB) ListPendingInvitations() ([]Invitation, error) {
-	rows, err := db.conn.Query(`SELECT id, email, token, created_at, expires_at FROM invitations WHERE accepted_at IS NULL AND expires_at > ? ORDER BY created_at DESC`, time.Now())
+	if err := db.conn.Ping(); err != nil {
+		return nil, err
+	}
+	recs, err := db.app.FindRecordsByFilter("invitations",
+		"accepted_at = '' && expires_at > {:now}", "-created_at", 0, 0,
+		dbx.Params{"now": watchedText(time.Now())})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var invs []Invitation
-	for rows.Next() {
-		var inv Invitation
-		if err := rows.Scan(&inv.ID, &inv.Email, &inv.Token, &inv.CreatedAt, &inv.ExpiresAt); err != nil {
+	for _, rec := range recs {
+		id, err := parseRecordID(rec)
+		if err != nil {
 			return nil, err
 		}
-		invs = append(invs, inv)
+		invs = append(invs, Invitation{
+			ID:        id,
+			Email:     rec.GetString("email"),
+			Token:     rec.GetString("token"),
+			CreatedAt: parseDBTime(rec.GetString("created_at")),
+			ExpiresAt: parseDBTime(rec.GetString("expires_at")),
+		})
 	}
 	return invs, nil
 }
 
 // RevokeInvitation deletes an invitation by id.
 func (db *DB) RevokeInvitation(id int64) error {
-	_, err := db.conn.Exec(`DELETE FROM invitations WHERE id = ?`, id)
-	return err
+	rec, err := db.app.FindRecordById("invitations", idStr(id))
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	return db.app.Delete(rec)
 }
 
 // HasPendingInvitationForEmail reports whether there's an active invitation for the email.
 func (db *DB) HasPendingInvitationForEmail(email string) bool {
-	var n int
-	db.conn.QueryRow(`SELECT COUNT(*) FROM invitations WHERE email = ? AND accepted_at IS NULL AND expires_at > ?`, email, time.Now()).Scan(&n)
-	return n > 0
+	_, err := db.app.FindFirstRecordByFilter("invitations",
+		"email = {:e} && accepted_at = '' && expires_at > {:now}",
+		dbx.Params{"e": email, "now": watchedText(time.Now())})
+	return err == nil
 }
 
 // --- Episode Details ---
@@ -1439,14 +2192,29 @@ type EpisodeDetail struct {
 }
 
 func (db *DB) UpsertEpisodeDetail(d EpisodeDetail) error {
-	_, err := db.conn.Exec(`INSERT INTO episode_details (show_id, season_number, episode_number, name, name_en, overview, overview_en, air_date, runtime, still_url)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(show_id, season_number, episode_number) DO UPDATE SET
-			name=excluded.name, name_en=excluded.name_en,
-			overview=excluded.overview, overview_en=excluded.overview_en,
-			air_date=excluded.air_date, runtime=excluded.runtime, still_url=excluded.still_url`,
-		d.ShowID, d.SeasonNumber, d.EpisodeNumber, d.Name, d.NameEN, d.Overview, d.OverviewEN, d.AirDate, d.Runtime, d.StillURL)
-	return err
+	rec, err := db.app.FindFirstRecordByFilter("episode_details",
+		"show_id = {:s} && season_number = {:sn} && episode_number = {:ep}",
+		dbx.Params{"s": idStr(d.ShowID), "sn": d.SeasonNumber, "ep": d.EpisodeNumber})
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	if isNoRows(err) {
+		rec, err = db.newRecord("episode_details")
+		if err != nil {
+			return err
+		}
+		rec.Set("show_id", idStr(d.ShowID))
+		rec.Set("season_number", d.SeasonNumber)
+		rec.Set("episode_number", d.EpisodeNumber)
+	}
+	rec.Set("name", d.Name)
+	rec.Set("name_en", d.NameEN)
+	rec.Set("overview", d.Overview)
+	rec.Set("overview_en", d.OverviewEN)
+	rec.Set("air_date", d.AirDate)
+	rec.Set("runtime", d.Runtime)
+	rec.Set("still_url", d.StillURL)
+	return db.app.Save(rec)
 }
 
 func (db *DB) GetEpisodeDetails(showID int64) ([]EpisodeDetail, error) {
@@ -1469,19 +2237,19 @@ func (db *DB) GetEpisodeDetails(showID int64) ([]EpisodeDetail, error) {
 
 // ContinueWatchingItem represents the next unwatched episode for a show.
 type ContinueWatchingItem struct {
-	ShowID        int64
-	ShowName      string
-	ShowNameES    string
-	ShowNameEN    string
-	PosterURL     string
-	SeasonNumber  int
-	EpisodeNumber int
-	EpName        string
-	EpNameEN      string
-	EpOverview    string
-	EpOverviewEN  string
-	StillURL      string
-	DaysSinceLast int
+	ShowID        int64  `json:"show_id"`
+	ShowName      string `json:"show_name"`
+	ShowNameES    string `json:"show_name_es"`
+	ShowNameEN    string `json:"show_name_en"`
+	PosterURL     string `json:"poster_url"`
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+	EpName        string `json:"ep_name"`
+	EpNameEN      string `json:"ep_name_en"`
+	EpOverview    string `json:"ep_overview"`
+	EpOverviewEN  string `json:"ep_overview_en"`
+	StillURL      string `json:"still_url"`
+	DaysSinceLast int    `json:"days_since_last"`
 }
 
 // GetContinueWatching returns the next unwatched episode for shows the user is mid-season on.
@@ -1542,8 +2310,8 @@ func (db *DB) getContinueWatchingCandidates(userID int64) ([]candidateItem, erro
 		FROM user_shows us
 		JOIN shows s ON s.id = us.show_id
 		WHERE us.user_id = ? AND us.is_followed = 1 AND us.is_archived = 0
-			AND (us.snoozed_until IS NULL OR us.snoozed_until < ?)
-		ORDER BY last_activity DESC`, userID, time.Now())
+			AND (us.snoozed_until = '' OR us.snoozed_until < ?)
+		ORDER BY last_activity DESC`, userID, watchedText(time.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -1639,10 +2407,8 @@ func (db *DB) getContinueWatchingCandidates(userID int64) ([]candidateItem, erro
 		}
 
 		// Calculate days since last activity
-		if len(c.lastActivity) >= 19 {
-			if t, err := time.Parse("2006-01-02 15:04:05", c.lastActivity[:19]); err == nil {
-				item.DaysSinceLast = int(time.Since(t).Hours() / 24)
-			}
+		if t := parseDBTime(c.lastActivity); !t.IsZero() {
+			item.DaysSinceLast = int(time.Since(t).Hours() / 24)
 		}
 
 		// Determine if this is a new season: first unwatched is in a season beyond what user has watched
@@ -1669,79 +2435,104 @@ func sortInts(s []int) {
 
 // APIKey represents a user's API key metadata.
 type APIKey struct {
-	ID         int64
-	Name       string
-	Scopes     string
-	CreatedAt  time.Time
-	LastUsedAt time.Time
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Scopes     string    `json:"scopes"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
 }
 
 // CreateAPIKey stores only the SHA-256 hash of the raw key. The raw key is
 // shown to the user once at creation time and never persisted.
 func (db *DB) CreateAPIKey(userID int64, rawKey, name, scopes string) (int64, error) {
-	res, err := db.conn.Exec(`INSERT INTO api_keys (user_id, key_hash, name, scopes) VALUES (?, ?, ?, ?)`,
-		userID, HashAPIKey(rawKey), name, scopes)
+	rec, err := db.newRecord("api_keys")
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	rec.Set("user_id", idStr(userID))
+	rec.Set("key_hash", HashAPIKey(rawKey))
+	rec.Set("name", name)
+	rec.Set("scopes", scopes)
+	rec.Set("created_at", watchedText(time.Now()))
+	rec.Set("last_used_at", "")
+	if err := db.app.Save(rec); err != nil {
+		return 0, err
+	}
+	return parseRecordID(rec)
 }
 
 // ValidateAPIKey looks up a key by the hash of the presented raw key.
 func (db *DB) ValidateAPIKey(rawKey string) (int64, string, bool) {
 	keyHash := HashAPIKey(rawKey)
-	var userID int64
-	var scopes string
-	err := db.conn.QueryRow(`SELECT user_id, scopes FROM api_keys WHERE key_hash = ?`, keyHash).Scan(&userID, &scopes)
+	rec, err := db.app.FindFirstRecordByFilter("api_keys", "key_hash = {:h}", dbx.Params{"h": keyHash})
+	if err != nil {
+		return 0, "", false
+	}
+	userID, err := strconv.ParseInt(rec.GetString("user_id"), 10, 64)
 	if err != nil {
 		return 0, "", false
 	}
 	// Update last_used_at
-	db.conn.Exec(`UPDATE api_keys SET last_used_at = ? WHERE key_hash = ?`, time.Now(), keyHash)
-	return userID, scopes, true
+	rec.Set("last_used_at", watchedText(time.Now()))
+	_ = db.app.Save(rec)
+	return userID, rec.GetString("scopes"), true
 }
 
 func (db *DB) GetUserAPIKeys(userID int64) ([]APIKey, error) {
-	rows, err := db.conn.Query(`SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE user_id = ? ORDER BY created_at DESC`, userID)
+	if err := db.conn.Ping(); err != nil {
+		return nil, err
+	}
+	recs, err := db.app.FindRecordsByFilter("api_keys",
+		"user_id = {:u}", "-created_at", 0, 0, dbx.Params{"u": idStr(userID)})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var keys []APIKey
-	for rows.Next() {
-		var k APIKey
-		var lastUsed sql.NullTime
-		if err := rows.Scan(&k.ID, &k.Name, &k.Scopes, &k.CreatedAt, &lastUsed); err != nil {
+	for _, rec := range recs {
+		id, err := parseRecordID(rec)
+		if err != nil {
 			return nil, err
 		}
-		if lastUsed.Valid {
-			k.LastUsedAt = lastUsed.Time
-		}
-		keys = append(keys, k)
+		keys = append(keys, APIKey{
+			ID:         id,
+			Name:       rec.GetString("name"),
+			Scopes:     rec.GetString("scopes"),
+			CreatedAt:  parseDBTime(rec.GetString("created_at")),
+			LastUsedAt: parseDBTime(rec.GetString("last_used_at")),
+		})
 	}
 	return keys, nil
 }
 
 func (db *DB) DeleteAPIKey(userID, keyID int64) error {
-	_, err := db.conn.Exec(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`, keyID, userID)
-	return err
+	rec, err := db.app.FindRecordById("api_keys", idStr(keyID))
+	if err != nil {
+		if isNoRows(err) {
+			return nil
+		}
+		return err
+	}
+	if rec.GetString("user_id") != idStr(userID) {
+		return nil
+	}
+	return db.app.Delete(rec)
 }
 
 // --- Calendar ---
 
 // CalendarItem is a watched episode or movie for the calendar view.
 type CalendarItem struct {
-	Type          string // "episode" or "movie"
-	ID            int64  // show id or movie id
-	ShowName      string
-	ShowNameES    string
-	ShowNameEN    string
-	SeasonNumber  int
-	EpisodeNumber int
-	EpName        string
-	EpNameEN      string
-	Date          string // YYYY-MM-DD
-	DT            string // YYYY-MM-DDTHH:MM (for datetime-local)
+	Type          string `json:"type"` // "episode" or "movie"
+	ID            int64  `json:"id"`   // show id or movie id
+	ShowName      string `json:"show_name"`
+	ShowNameES    string `json:"show_name_es"`
+	ShowNameEN    string `json:"show_name_en"`
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+	EpName        string `json:"ep_name"`
+	EpNameEN      string `json:"ep_name_en"`
+	Date          string `json:"date"` // YYYY-MM-DD
+	DT            string `json:"dt"`   // YYYY-MM-DDTHH:MM (for datetime-local)
 }
 
 // GetWatchedItemsInRange returns watched episodes and movies whose date falls in
@@ -1763,7 +2554,7 @@ func (db *DB) GetWatchedItemsInRange(userID int64, start, end string) ([]Calenda
 				substr(um.watched_at, 1, 10) as date,
 				replace(substr(um.watched_at, 1, 16), ' ', 'T') as dt
 			FROM user_movies um JOIN movies m ON m.id = um.movie_id
-			WHERE um.user_id = ? AND um.watched_at IS NOT NULL
+			WHERE um.user_id = ? AND um.watched_at != ''
 		) items
 		WHERE date >= ? AND date <= ?
 		ORDER BY dt ASC, show_name ASC`
@@ -1786,19 +2577,19 @@ func (db *DB) GetWatchedItemsInRange(userID int64, start, end string) ([]Calenda
 // --- Timeline ---
 // TimelineItem represents a watched episode or movie in the timeline.
 type TimelineItem struct {
-	Type          string // "episode" or "movie"
-	ShowID        int64
-	ShowName      string
-	ShowNameES    string
-	ShowNameEN    string
-	PosterURL     string
-	SeasonNumber  int
-	EpisodeNumber int
-	EpName        string
-	EpNameEN      string
-	MovieName     string
-	WatchedAt     string
-	Date          string // YYYY-MM-DD
+	Type          string `json:"type"` // "episode" or "movie"
+	ShowID        int64  `json:"show_id"`
+	ShowName      string `json:"show_name"`
+	ShowNameES    string `json:"show_name_es"`
+	ShowNameEN    string `json:"show_name_en"`
+	PosterURL     string `json:"poster_url"`
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+	EpName        string `json:"ep_name"`
+	EpNameEN      string `json:"ep_name_en"`
+	MovieName     string `json:"movie_name"`
+	WatchedAt     string `json:"watched_at"`
+	Date          string `json:"date"` // YYYY-MM-DD
 }
 
 // GetTimelineItems returns watched items (episodes + movies) ordered by date, paginated.
@@ -1825,7 +2616,7 @@ func (db *DB) GetTimelineItems(userID int64, before string, limit int) ([]Timeli
 				0 as season_number, 0 as episode_number, '' as ep_name, '' as ep_name_en,
 				substr(um.watched_at, 1, 10) as date
 			FROM user_movies um JOIN movies m ON m.id = um.movie_id
-			WHERE um.user_id = ? AND um.watched_at IS NOT NULL
+			WHERE um.user_id = ? AND um.watched_at != ''
 		) items
 		GROUP BY type, show_id, season_number, episode_number
 		` + beforeClause + `
@@ -1869,7 +2660,7 @@ func (db *DB) GetTimelinePeriods(userID int64, olderThan string) ([]TimelinePeri
 			GROUP BY date
 			UNION ALL
 			SELECT substr(watched_at, 1, 10) as date, COUNT(*) as cnt
-			FROM user_movies WHERE user_id = ? AND watched_at IS NOT NULL AND substr(watched_at, 1, 10) < ?
+			FROM user_movies WHERE user_id = ? AND watched_at != '' AND substr(watched_at, 1, 10) < ?
 			GROUP BY date
 		) ORDER BY date DESC`, userID, olderThan, userID, olderThan)
 	if err != nil {
@@ -1994,7 +2785,7 @@ func (db *DB) GetTimelineItemsForRange(userID int64, from, to string) ([]Timelin
 				0 as season_number, 0 as episode_number, '' as ep_name, '' as ep_name_en,
 				substr(um.watched_at, 1, 10) as date
 			FROM user_movies um JOIN movies m ON m.id = um.movie_id
-			WHERE um.user_id = ? AND um.watched_at IS NOT NULL AND substr(um.watched_at, 1, 10) >= ? AND substr(um.watched_at, 1, 10) <= ?
+			WHERE um.user_id = ? AND um.watched_at != '' AND substr(um.watched_at, 1, 10) >= ? AND substr(um.watched_at, 1, 10) <= ?
 		) items
 		ORDER BY date DESC, show_name ASC`
 
@@ -2037,7 +2828,7 @@ func (db *DB) GetTimelineYears(userID int64) ([]string, error) {
 		SELECT DISTINCT year FROM (
 			SELECT substr(watched_at, 1, 4) as year FROM episodes WHERE user_id = ? AND watched_at != ''
 			UNION
-			SELECT substr(watched_at, 1, 4) as year FROM user_movies WHERE user_id = ? AND watched_at IS NOT NULL
+			SELECT substr(watched_at, 1, 4) as year FROM user_movies WHERE user_id = ? AND watched_at != ''
 		) ORDER BY year DESC`, userID, userID)
 	if err != nil {
 		return nil, err
@@ -2058,20 +2849,20 @@ func (db *DB) GetTimelineYears(userID int64) ([]string, error) {
 
 // CLIUser is a user record for CLI display.
 type CLIUser struct {
-	ID       int64
-	Username string
-	Email    string
-	Blocked  bool
-	Shows    int // followed shows
-	Movies   int // watched movies
-	Episodes int // watched episodes
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Blocked  bool   `json:"blocked"`
+	Shows    int    `json:"shows"`    // followed shows
+	Movies   int    `json:"movies"`   // watched movies
+	Episodes int    `json:"episodes"` // watched episodes
 }
 
 func (db *DB) ListAllUsers() ([]CLIUser, error) {
 	rows, err := db.conn.Query(`
 		SELECT u.id, u.username, u.email, COALESCE(u.blocked, 0),
 			(SELECT COUNT(*) FROM user_shows us WHERE us.user_id = u.id AND us.is_followed = 1),
-			(SELECT COUNT(*) FROM user_movies um WHERE um.user_id = u.id AND um.watched_at IS NOT NULL),
+			(SELECT COUNT(*) FROM user_movies um WHERE um.user_id = u.id AND um.watched_at != ''),
 			(SELECT COUNT(*) FROM episodes e WHERE e.user_id = u.id)
 		FROM users u ORDER BY u.id`)
 	if err != nil {
@@ -2092,30 +2883,23 @@ func (db *DB) ListAllUsers() ([]CLIUser, error) {
 }
 
 func (db *DB) SetUserBlocked(userID int64, blocked bool) {
-	val := 0
-	if blocked {
-		val = 1
-	}
-	db.conn.Exec("UPDATE users SET blocked = ? WHERE id = ?", val, userID)
+	_ = db.updateUserField(userID, "blocked", blocked)
 }
 
 func (db *DB) IsUserBlocked(userID int64) bool {
-	var blocked int
-	db.conn.QueryRow("SELECT COALESCE(blocked, 0) FROM users WHERE id = ?", userID).Scan(&blocked)
-	return blocked == 1
+	rec, err := db.app.FindRecordById("users", idStr(userID))
+	if err != nil {
+		return false
+	}
+	return rec.GetBool("blocked")
 }
 
 func (db *DB) DeleteUser(userID int64) {
-	db.conn.Exec("DELETE FROM episodes WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM user_movies WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM user_shows WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM show_progress WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM watch_stats WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM lists WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM sessions WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM magic_links WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM api_keys WHERE user_id = ?", userID)
-	db.conn.Exec("DELETE FROM users WHERE id = ?", userID)
+	rec, err := db.app.FindRecordById("users", idStr(userID))
+	if err != nil {
+		return
+	}
+	_ = db.app.Delete(rec)
 }
 
 type Setting struct {
@@ -2138,10 +2922,47 @@ func (db *DB) ListSettings() ([]Setting, error) {
 	return settings, nil
 }
 
+// TMDBRefreshPending returns true if a migration flagged a TMDB refresh as needed.
+func (db *DB) TMDBRefreshPending() bool {
+	return db.GetSetting("tmdb_refresh_pending") == "1"
+}
+
+// ClearTMDBRefreshPending clears the pending refresh flag.
+func (db *DB) ClearTMDBRefreshPending() {
+	db.SetSetting("tmdb_refresh_pending", "0")
+}
+
 func (db *DB) CurrentVersion() int {
-	return db.currentVersion()
+	// PocketBase manages schema migrations in its _migrations table.
+	var n int
+	db.conn.QueryRow("SELECT COUNT(*) FROM _migrations").Scan(&n)
+	return n
 }
 
 func (db *DB) Vacuum() {
 	db.conn.Exec("VACUUM")
+}
+
+// Backup creates a timestamped PocketBase backup (native app.CreateBackup)
+// with a descriptive label. Returns the backup path or an error.
+func (db *DB) Backup(label string) (string, error) {
+	if db.app == nil {
+		return "", fmt.Errorf("PocketBase app not initialized")
+	}
+	timestamp := time.Now().Format("20060102-150405")
+	safeLabel := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, label)
+	if safeLabel == "" {
+		safeLabel = "backup"
+	}
+	name := fmt.Sprintf("watchlog-%s-%s.zip", safeLabel, timestamp)
+	if err := db.app.CreateBackup(name); err != nil {
+		return "", err
+	}
+	backupPath := filepath.Join(db.app.DataDir(), "backups", name)
+	return backupPath, nil
 }

@@ -195,8 +195,8 @@ func Analyze(database *db.DB, userID int64, entries []NetflixEntry) *NetflixAnal
 
 	seenUnmatched := map[string]bool{}
 	seriesMatched := map[int64]bool{}
-	movieSeen := map[int64]int{}  // movie id -> index in res.Changes
-	epSeen := map[string]int{}    // "sid-season-ep" -> index in res.Changes
+	movieSeen := map[int64]int{} // movie id -> index in res.Changes
+	epSeen := map[string]int{}   // "sid-season-ep" -> index in res.Changes
 
 	for i, e := range entries {
 		if e.IsMovie {

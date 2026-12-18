@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="es" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="WatchLog">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="manifest" href="/static/manifest.json">
+    <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
+    <title>WatchLog</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        serif: ['"Times New Roman"', 'Times', 'serif'],
+                        sans: ['Helvetica Neue', 'Helvetica', 'Arial', 'sans-serif'],
+                    },
+                    colors: {
+                        wl: {
+                            black: '#000000', dark: '#1a1a1a', gray: '#767676',
+                            light: '#f5f5f5', border: '#e0e0e0', white: '#ffffff',
+                        }
+                    },
+                    letterSpacing: { widest: '0.2em' }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="/spa/styles.css?v=ios6">
+    <script>
+        (function () {
+            const theme = localStorage.getItem('wl_theme') || 'system';
+            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            const dark = theme === 'dark' || ((theme === 'system' || theme === 'ios') && prefersDark);
+            document.documentElement.classList.toggle('dark', dark);
+            document.documentElement.classList.toggle('theme-ios', theme === 'ios');
+        })();
+    </script>
+</head>
+<body class="h-full bg-white dark:bg-wl-black text-wl-black dark:text-wl-light">
+    <div id="app" class="min-h-full">
+        <div class="p-8 text-xs uppercase tracking-widest text-wl-gray">WatchLog · loading…</div>
+    </div>
+    <script type="module" src="/spa/app.js?v=ios6"></script>
+</body>
+</html>

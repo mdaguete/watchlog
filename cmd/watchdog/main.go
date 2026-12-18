@@ -7,8 +7,11 @@ import (
 	"strconv"
 	"strings"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+
 	"github.com/mdaguete/watchlog/internal/auth"
 	"github.com/mdaguete/watchlog/internal/db"
+	"github.com/mdaguete/watchlog/internal/pbapp"
 )
 
 const usage = `watchdog - WatchLog administration CLI
@@ -27,11 +30,14 @@ Commands:
   user-delete <name>        Delete a user and all their data
   user-email <name> <email> Set user email
 
+  superuser-create <email> <pass> Create a PocketBase dashboard superuser
+
   config                    Show all settings
   config-get <key>          Get a specific setting value
   config-set <key> <value>  Set a configuration value
   config-del <key>          Delete a configuration value
 
+  migrate-legacy [path]     Import a legacy watchlog.db into PocketBase
   db-info                   Show database info (version, size, users)
   db-vacuum                 Compact the database (VACUUM)
 
@@ -80,18 +86,28 @@ func main() {
 	command := cmdArgs[0]
 	args := cmdArgs[1:]
 
-	dbPath := filepath.Join(dataDir, "watchlog.db")
-	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Error: database not found at %s\n", dbPath)
+	if info, err := os.Stat(dataDir); err != nil || !info.IsDir() {
+		fmt.Fprintf(os.Stderr, "Error: data directory not found at %s\n", dataDir)
 		os.Exit(1)
 	}
 
-	database, err := db.New(dbPath)
+	app, err := pbapp.Open(dataDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error opening PocketBase database: %v\n", err)
 		os.Exit(1)
 	}
-	defer database.Close()
+	dbPath := filepath.Join(dataDir, "data.db")
+	database := db.NewWithApp(app, dbPath)
+	defer app.ClearBootstrap()
+
+	if command != "migrate-legacy" {
+		if migrated, err := database.MigrateLegacy(filepath.Join(dataDir, "watchlog.db")); err != nil {
+			fmt.Fprintf(os.Stderr, "Error migrating legacy database: %v\n", err)
+			os.Exit(1)
+		} else if migrated {
+			fmt.Fprintln(os.Stderr, "Legacy watchlog.db imported into PocketBase collections")
+		}
+	}
 
 	switch command {
 	case "users":
@@ -125,6 +141,24 @@ func main() {
 	case "config-del":
 		requireArgs(args, 1, "config-del <key>")
 		cmdConfigSet(database, args[0], "")
+	case "superuser-create":
+		requireArgs(args, 2, "superuser-create <email> <password>")
+		cmdSuperuserCreate(database, args[0], args[1])
+	case "migrate-legacy":
+		legacyPath := filepath.Join(dataDir, "watchlog.db")
+		if len(args) > 0 {
+			legacyPath = args[0]
+		}
+		migrated, err := database.MigrateLegacy(legacyPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		if migrated {
+			fmt.Println("Legacy database imported successfully")
+		} else {
+			fmt.Println("Nothing to migrate (already migrated or legacy database not found)")
+		}
 	case "db-info":
 		cmdDBInfo(database, dbPath)
 	case "db-vacuum":
@@ -299,13 +333,38 @@ func cmdConfigGet(database *db.DB, key string) {
 	}
 }
 
+func cmdSuperuserCreate(database *db.DB, email, password string) {
+	if len(password) < 8 {
+		fmt.Fprintln(os.Stderr, "Error: password must be at least 8 characters")
+		os.Exit(1)
+	}
+	col, err := database.App().FindCollectionByNameOrId("_superusers")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	rec := core.NewRecord(col)
+	rec.SetEmail(email)
+	rec.SetPassword(password)
+	rec.SetVerified(true)
+	if err := database.App().Save(rec); err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating superuser: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("PocketBase superuser created: %s\n", email)
+}
+
 func cmdDBInfo(database *db.DB, dbPath string) {
 	info, _ := os.Stat(dbPath)
 	version := database.CurrentVersion()
 	users, _ := database.ListAllUsers()
+	size := float64(0)
+	if info != nil {
+		size = float64(info.Size()) / (1024 * 1024)
+	}
 	fmt.Printf("Database: %s\n", dbPath)
-	fmt.Printf("Size:     %.2f MB\n", float64(info.Size())/(1024*1024))
-	fmt.Printf("Version:  %d\n", version)
+	fmt.Printf("Size:     %.2f MB\n", size)
+	fmt.Printf("Migrations applied: %d\n", version)
 	fmt.Printf("Users:    %d\n", len(users))
 }
 
