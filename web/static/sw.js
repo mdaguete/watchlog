@@ -1,4 +1,4 @@
-const CACHE_NAME = 'watchlog-v5';
+const CACHE_NAME = 'watchlog-v6';
 
 // Install: cache shell assets
 self.addEventListener('install', (event) => {

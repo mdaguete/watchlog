@@ -67,6 +67,9 @@ to avoid stale CSS/JS after updates.
 ### Auth (PB JS SDK)
 
 - Login: `pb.collection('users').authWithPassword(identity, password)` (identity accepts email or username).
+  The login screen honors `/api/status` (`auth_default_login`, `auth_password`, `auth_magic_link`):
+  magic link is the primary form when it is the default or password login is disabled; password is
+  only shown when enabled.
 - Register: `pb.collection('users').create({username, email, password, passwordConfirm})`
   - `users` auth collection has `createRule = ""`; a Go hook enforces `auth_registration` and assigns
     sequential numeric IDs/default fields.

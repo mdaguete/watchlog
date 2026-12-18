@@ -155,6 +155,11 @@ func main() {
 		log.Fatalf("Failed to migrate legacy database: %v", err)
 	} else if migrated {
 		log.Println("Legacy watchlog.db imported into PocketBase collections")
+		// Legacy settings may change auth flags; sync them into the users
+		// collection now instead of waiting for the next restart.
+		if err := auth.SyncPocketBase(app, database.GetSetting("auth_registration") != "disabled", database.GetSetting("auth_password") != "disabled"); err != nil {
+			log.Printf("Warning: failed to sync auth settings after legacy import: %v", err)
+		}
 	}
 
 	// TMDB client: env var takes priority, then DB setting

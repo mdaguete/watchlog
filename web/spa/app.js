@@ -59,6 +59,9 @@ const I18N = {
         api_keys: 'API Keys (MCP)', key_name: 'Nombre', scopes: 'Permisos', create_key: 'Crear key',
         delete: 'Eliminar', copy_now: 'Copia esta key ahora (no se volverá a mostrar)',
         magic_login: 'Login por magic link', forgot_password: 'Recuperar contraseña',
+        magic_hint: 'Te enviaremos un enlace de acceso a tu email.',
+        with_password: 'Entrar con contraseña', with_magic: 'Entrar con magic link',
+        no_login_methods: 'No hay métodos de acceso habilitados.',
         import_tvtime: 'Importar TVTime', import_history: 'Importar historial Netflix',
         pocketbase_admin: 'Admin PocketBase', email_optional: 'Email (opcional)',
         auth_settings: 'Configuración de auth', tmdb_key: 'TMDB API Key', smtp_url: 'SMTP URL',
@@ -96,6 +99,9 @@ const I18N = {
         api_keys: 'API Keys (MCP)', key_name: 'Name', scopes: 'Scopes', create_key: 'Create key',
         delete: 'Delete', copy_now: 'Copy this key now (it won\'t be shown again)',
         magic_login: 'Magic link login', forgot_password: 'Forgot password',
+        magic_hint: 'We will email you a sign-in link.',
+        with_password: 'Sign in with password', with_magic: 'Sign in with magic link',
+        no_login_methods: 'No login methods enabled.',
         import_tvtime: 'Import TVTime', import_history: 'Import Netflix history',
         pocketbase_admin: 'PocketBase admin', email_optional: 'Email (optional)',
         auth_settings: 'Auth settings', tmdb_key: 'TMDB API Key', smtp_url: 'SMTP URL',
@@ -239,7 +245,51 @@ function pbError(err) {
 // ---------------- Auth ----------------
 
 function renderAuth(mode = 'login', error = '') {
-    const canRegister = !state.status || state.status.auth_registration !== false;
+    const status = state.status || {};
+    const canRegister = status.auth_registration !== false;
+    const passwordEnabled = status.auth_password !== false;
+    const magicEnabled = status.auth_magic_link !== false;
+    const defaultMagic = status.auth_default_login === 'magic';
+    const magicPrimary = magicEnabled && (defaultMagic || !passwordEnabled);
+
+    const magicForm = `
+            <form id="magic-login-form" class="space-y-4">
+                <input id="magic-login-username" required autocomplete="username" placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                <button class="w-full py-2 text-xs uppercase tracking-widest bg-black text-white hover:bg-wl-dark transition-colors">${esc(t('magic_login'))}</button>
+                <p class="text-xs text-wl-gray text-center">${esc(t('magic_hint'))}</p>
+            </form>
+            <div id="magic-login-msg" class="mt-3 text-xs"></div>`;
+    const passwordForm = `
+            <form id="login-form" class="space-y-4">
+                <input id="login-identity" required autocomplete="username" placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                <input id="login-password" type="password" required autocomplete="current-password" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
+                <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white transition-colors">${esc(t('login'))}</button>
+            </form>`;
+
+    let loginHtml = '';
+    if (magicPrimary) {
+        loginHtml = magicForm + (passwordEnabled ? `
+            <details class="mt-4 border-t border-wl-border pt-4">
+                <summary class="text-xs uppercase tracking-widest text-wl-gray cursor-pointer hover:text-black">${esc(t('with_password'))}</summary>
+                <div class="mt-4 space-y-4">
+                    ${passwordForm}
+                    <div class="text-center text-[10px] uppercase tracking-widest text-wl-gray">
+                        <a href="#/forgot-password" class="hover:text-black">${esc(t('forgot_password'))}</a>
+                    </div>
+                </div>
+            </details>` : '');
+    } else if (passwordEnabled) {
+        loginHtml = passwordForm + `
+            <div class="mt-4 flex justify-between text-[10px] uppercase tracking-widest text-wl-gray">
+                <a href="#/forgot-password" class="hover:text-black">${esc(t('forgot_password'))}</a>
+                ${magicEnabled ? `<a href="#/magic-login" class="hover:text-black">${esc(t('magic_login'))}</a>` : ''}
+            </div>`;
+    } else if (magicEnabled) {
+        loginHtml = magicForm;
+    } else {
+        loginHtml = `<p class="text-xs text-center text-wl-gray">${esc(t('no_login_methods'))}</p>`;
+    }
+
     app.innerHTML = `
     <div class="min-h-screen flex items-center justify-center px-4">
         <div class="w-full max-w-sm">
@@ -250,16 +300,7 @@ function renderAuth(mode = 'login', error = '') {
                 <button id="tab-login" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'login' ? 'bg-black text-white' : ''}">${esc(t('login'))}</button>
                 ${canRegister ? `<button id="tab-register" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'register' ? 'bg-black text-white' : ''}">${esc(t('register'))}</button>` : ''}
             </div>
-            ${mode === 'login' ? `
-            <form id="login-form" class="space-y-4">
-                <input id="login-identity" required autocomplete="username" placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
-                <input id="login-password" type="password" required autocomplete="current-password" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
-                <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white transition-colors">${esc(t('login'))}</button>
-            </form>
-            <div class="mt-4 flex justify-between text-[10px] uppercase tracking-widest text-wl-gray">
-                <a href="#/forgot-password" class="hover:text-black">${esc(t('forgot_password'))}</a>
-                <a href="#/magic-login" class="hover:text-black">${esc(t('magic_login'))}</a>
-            </div>` : `
+            ${mode === 'login' ? loginHtml : `
             <form id="register-form" class="space-y-4">
                 <input id="reg-username" required placeholder="${esc(t('username'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
                 <input id="reg-email" type="email" placeholder="${esc(t('email_optional'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
@@ -270,6 +311,17 @@ function renderAuth(mode = 'login', error = '') {
     </div>`;
     document.getElementById('tab-login')?.addEventListener('click', () => renderAuth('login'));
     document.getElementById('tab-register')?.addEventListener('click', () => renderAuth('register'));
+    document.getElementById('magic-login-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const username = document.getElementById('magic-login-username').value.trim();
+        const msg = document.getElementById('magic-login-msg');
+        try {
+            await api('/api/magic-login', { method: 'POST', body: { username } });
+            if (msg) msg.innerHTML = `<div class="border border-wl-border p-3">${esc(t('saved'))}</div>`;
+        } catch (err) {
+            if (msg) msg.innerHTML = `<div class="border border-red-400 text-red-600 p-3">${esc(err.message)}</div>`;
+        }
+    });
     document.getElementById('login-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const identity = document.getElementById('login-identity').value.trim();
