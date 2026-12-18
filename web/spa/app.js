@@ -120,6 +120,15 @@ function esc(value) {
     })[c]);
 }
 
+// Route TMDB images through the server cache (PocketBase filesystem storage).
+function imgUrl(url) {
+    if (!url) return '';
+    const marker = '/t/p/';
+    const idx = url.indexOf(marker);
+    if (idx === -1) return url;
+    return '/static/cache/images/' + url.slice(idx + marker.length);
+}
+
 function parseHash() {
     const raw = window.location.hash.replace(/^#/, '') || '/';
     const [path, qs = ''] = raw.split('?');
@@ -619,7 +628,7 @@ function cwItemHtml(item) {
     return `
     <div class="border border-wl-border" id="cw-${esc(item.show_id)}">
         <div class="grid grid-cols-1 md:grid-cols-[200px_1fr]">
-            ${poster ? `<div class="aspect-video md:aspect-auto md:h-full bg-wl-light overflow-hidden"><img src="${esc(poster)}" class="w-full h-full object-cover" alt=""></div>` : `<div class="aspect-video md:h-full bg-wl-light"></div>`}
+            ${poster ? `<div class="aspect-video md:aspect-auto md:h-full bg-wl-light overflow-hidden"><img src="${esc(imgUrl(poster))}" class="w-full h-full object-cover" alt=""></div>` : `<div class="aspect-video md:h-full bg-wl-light"></div>`}
             <div class="p-5 flex flex-col justify-between">
                 <div>
                     <a href="#/shows/${esc(item.show_id)}" class="text-xs uppercase tracking-widest text-wl-gray hover:text-black">${esc(title)}</a>
@@ -654,7 +663,7 @@ async function renderDashboard(page = 1) {
         html += `<section class="mb-10"><h2 class="text-xs uppercase tracking-widest text-wl-gray mb-4">${esc(t('new_seasons'))}</h2>
         <div class="flex gap-3 overflow-x-auto pb-3">${ns.map(item => `
             <a href="#/shows/${esc(item.show_id)}" class="flex-none w-32">
-                <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-1.5">${item.poster_url ? `<img src="${esc(item.poster_url)}" class="w-full h-full object-cover" alt="">` : ''}</div>
+                <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-1.5">${item.poster_url ? `<img src="${esc(imgUrl(item.poster_url))}" class="w-full h-full object-cover" alt="">` : ''}</div>
                 <h3 class="text-xs leading-tight truncate">${esc(fmtName(item, state.lang) || item.show_name)}</h3>
                 <p class="text-[10px] text-wl-gray mt-0.5">S${String(item.season_number).padStart(2, '0')} — ${esc(t('new_seasons'))}</p>
             </a>`).join('')}</div></section>`;
@@ -702,7 +711,7 @@ async function renderShows() {
     const cards = records.map(us => {
         const s = us.expand && us.expand.show_id ? us.expand.show_id : {};
         return `<a href="#/shows/${esc(us.show_id)}" class="group">
-            <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-2">${s.poster_url ? `<img src="${esc(s.poster_url)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">` : ''}</div>
+            <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-2">${s.poster_url ? `<img src="${esc(imgUrl(s.poster_url))}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">` : ''}</div>
             <h3 class="text-sm leading-tight truncate">${esc(fmtName(s) || s.name || '')}</h3>
             <p class="text-[10px] uppercase tracking-widest text-wl-gray mt-1">${us.episodes_seen || 0} ${esc(t('episodes_seen'))}${us.is_favorited ? ' · ★' : ''}${us.is_archived ? ' · ' + esc(t('archived')) : ''}</p>
         </a>`;
@@ -722,7 +731,7 @@ async function renderShows() {
 function providersHtml(providers) {
     if (!providers || !providers.length) return '';
     return `<div class="mt-6"><h3 class="text-xs uppercase tracking-widest text-wl-gray mb-2">${esc(t('available_on'))}</h3>
-    <div class="flex flex-wrap gap-3">${providers.map(p => `<div class="flex items-center gap-2 border border-wl-border px-2 py-1.5">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w45${esc(p.logo_path)}" class="h-5 w-5 object-contain" alt="">` : ''}<span class="text-xs">${esc(p.name)}</span></div>`).join('')}</div></div>`;
+    <div class="flex flex-wrap gap-3">${providers.map(p => `<div class="flex items-center gap-2 border border-wl-border px-2 py-1.5">${p.logo_path ? `<img src="${esc(imgUrl('https://image.tmdb.org/t/p/w45' + p.logo_path))}" class="h-5 w-5 object-contain" alt="">` : ''}<span class="text-xs">${esc(p.name)}</span></div>`).join('')}</div></div>`;
 }
 
 async function loadProviders(mediaType, tmdbId) {
@@ -793,7 +802,7 @@ async function renderShowDetail(showId) {
     }
     setPage(`
         <div class="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-8 mb-10">
-            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${show.poster_url ? `<img src="${esc(show.poster_url)}" class="w-full h-full object-cover" alt="">` : ''}</div>
+            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${show.poster_url ? `<img src="${esc(imgUrl(show.poster_url))}" class="w-full h-full object-cover" alt="">` : ''}</div>
             <div>
                 <h1 class="text-3xl font-serif">${esc(fmtName(show) || show.name)}</h1>
                 <p class="text-xs uppercase tracking-widest text-wl-gray mt-2">${esc(show.status || '')}${show.total_seasons ? ` · ${show.total_seasons} ${esc(t('season'))}` : ''}${show.genres ? ` · ${esc(show.genres)}` : ''}</p>
@@ -823,7 +832,7 @@ async function renderMovies() {
     const card = (um, watchedFlag) => {
         const m = um.expand && um.expand.movie_id ? um.expand.movie_id : {};
         return `<a href="#/movies/${esc(um.movie_id)}" class="group">
-            <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-2">${m.poster_url ? `<img src="${esc(m.poster_url)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">` : ''}</div>
+            <div class="aspect-[2/3] bg-wl-light overflow-hidden mb-2">${m.poster_url ? `<img src="${esc(imgUrl(m.poster_url))}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">` : ''}</div>
             <h3 class="text-sm leading-tight truncate">${esc(fmtName(m) || m.name || '')}</h3>
             <p class="text-[10px] uppercase tracking-widest text-wl-gray mt-1">${watchedFlag ? esc(fmtDate(um.watched_at)) : esc(t('watchlist'))}</p>
         </a>`;
@@ -851,7 +860,7 @@ async function renderMovieDetail(movieId) {
     const providers = await loadProviders('movie', movie.tmdb_id);
     setPage(`
         <div class="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-8">
-            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${movie.poster_url ? `<img src="${esc(movie.poster_url)}" class="w-full h-full object-cover" alt="">` : ''}</div>
+            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${movie.poster_url ? `<img src="${esc(imgUrl(movie.poster_url))}" class="w-full h-full object-cover" alt="">` : ''}</div>
             <div>
                 <h1 class="text-3xl font-serif">${esc(fmtName(movie) || movie.name)}</h1>
                 <p class="text-xs uppercase tracking-widest text-wl-gray mt-2">${esc(movie.release_date || '')}${movie.runtime ? ` · ${fmtRuntime(movie.runtime)}` : ''}${movie.genres ? ` · ${esc(movie.genres)}` : ''}</p>
@@ -1030,7 +1039,7 @@ async function renderUpcoming() {
     setPage(`<h1 class="text-2xl font-serif mb-6">${esc(t('upcoming'))}</h1>
     ${items.length ? `<div class="space-y-4">${items.map(it => `
         <a href="#/shows/${esc(it.show_id)}" class="block border border-wl-border p-4 grid grid-cols-[60px_1fr_auto] gap-4 items-center hover:border-black">
-            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${it.poster_url ? `<img src="${esc(it.poster_url)}" class="w-full h-full object-cover" alt="">` : ''}</div>
+            <div class="aspect-[2/3] bg-wl-light overflow-hidden">${it.poster_url ? `<img src="${esc(imgUrl(it.poster_url))}" class="w-full h-full object-cover" alt="">` : ''}</div>
             <div><div class="text-xs uppercase tracking-widest text-wl-gray">${esc(it.show_name)}</div>
             <div class="text-sm mt-1">S${String(it.season_number).padStart(2, '0')}E${String(it.episode_number).padStart(2, '0')} — ${esc(it.episode_name || '')}</div>
             ${it.overview ? `<p class="text-xs text-wl-gray mt-1 line-clamp-2">${esc(it.overview)}</p>` : ''}</div>

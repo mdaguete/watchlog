@@ -189,10 +189,12 @@ func main() {
 		}()
 	}
 
-	// Image cache directory (relative to DB path)
-	cacheDir := filepath.Join(*dataDir, "cache", "images")
-	if _, err := cache.NewImageCache(cacheDir); err != nil {
+	// Image cache backed by PocketBase's filesystem (local storage/ or S3).
+	imgCache, err := cache.NewImageCache(app)
+	if err != nil {
 		log.Printf("Warning: image cache disabled: %v", err)
+	} else {
+		defer imgCache.Close()
 	}
 
 	h := handlers.New(database, tmdbClient, auth.NewSessionStore(database), *dataDir)
@@ -251,8 +253,12 @@ func main() {
 		w.Header().Set("Content-Type", "application/javascript")
 		http.ServeFile(w, r, "web/static/sw.js")
 	})
-	// Cached images
-	mux.Handle("GET /static/cache/images/", http.StripPrefix("/static/cache/images/", http.FileServer(http.Dir(cacheDir))))
+	// Cached images served from PocketBase filesystem
+	if imgCache != nil {
+		mux.Handle("GET /static/cache/images/", imgCache.Handler())
+	} else {
+		mux.HandleFunc("GET /static/cache/images/", http.NotFound)
+	}
 
 	// API Keys
 	mux.HandleFunc("POST /api/keys", h.APICreateKey)

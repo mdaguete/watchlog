@@ -59,6 +59,18 @@ Domain data lives in PocketBase collections created by Go migrations in `interna
 
 **Critical**: `db.conn` is PocketBase's non-concurrent SQLite pool (single connection). Never hold a `rows` cursor open while calling `Exec` or a PocketBase record operation — read rows into a slice, close the cursor, then execute writes.
 
+## Image cache (PocketBase filesystem)
+
+TMDB images (posters, backdrops, stills, provider logos) are cached in **PocketBase's filesystem**
+via `app.NewFilesystem()` — local `<datadir>/storage/` or S3 when configured in PocketBase settings.
+Keys are stored under `cache/images/<size>/<file>`.
+
+- `internal/cache.ImageCache` wraps the PocketBase filesystem (`Ensure`, `Exists`, `CacheAll`, `Handler`).
+- SPA image URLs point to `/static/cache/images/...`; cache misses are downloaded on demand from TMDB
+  and uploaded to PocketBase storage (`filesystem.System.Upload`).
+- `/static/cache/images/` is served with `filesystem.System.Serve` (Range/cache headers, MIME handling).
+- The cache is disposable/regenerable; old local `<datadir>/cache/images` files are not migrated.
+
 ## Backup
 
 - `db.Backup(label)` uses **PocketBase's native `app.CreateBackup(name)`**, producing a zip archive in `<datadir>/backups/` (data + auxiliary + storage) with a timestamped `watchlog-<label>-<ts>.zip` name.

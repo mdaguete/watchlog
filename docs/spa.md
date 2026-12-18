@@ -44,6 +44,13 @@ Legacy Go-template + HTMX pages/handlers and `web/templates/` have been removed;
 The legacy HTMX page routes and handlers/templates have been removed from `cmd/server/main.go`
 and `internal/handlers`; the SPA handles setup, auth, imports, settings and admin.
 
+## Images / cache
+
+All TMDB image URLs in the SPA are routed through `/static/cache/images/...` (helper `imgUrl` in
+`app.js`). The server serves them from PocketBase's filesystem and downloads/caches cache misses on
+demand into PocketBase storage (`<datadir>/storage/cache/images/` or S3 if configured). See
+[docs/database.md](database.md#image-cache-pocketbase-filesystem).
+
 ## Themes
 
 Settings → Theme offers `system`, `light`, `dark` and **`ios`**. The `ios` theme applies a native

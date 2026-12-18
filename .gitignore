@@ -34,7 +34,7 @@ bin/
 data/
 dist/
 .direnv/
-cache/
+/cache/
 .kiro/
 tmp/
 /watchdog
