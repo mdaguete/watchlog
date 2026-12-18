@@ -99,6 +99,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 | [docs/frontend.md](docs/frontend.md) | Legacy HTMX templates, dark mode, PWA, i18n, design decisions, pages |
 | [docs/tmdb.md](docs/tmdb.md) | API client, fetch/refresh operations, episode details, search, worker |
 | [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
+| [docs/testing.md](docs/testing.md) | Test suites, commands and current coverage |
 | [docs/MCP.md](docs/MCP.md) | MCP server, tools, API key auth, agent configuration |
 | [docs/CLI.md](docs/CLI.md) | watchdog admin CLI documentation |
 

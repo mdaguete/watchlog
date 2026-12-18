@@ -1,28 +1,35 @@
 package tmdb
 
 import (
-	"sort"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"time"
 )
 
-const baseURL = "https://api.themoviedb.org/3"
+var baseURL = "https://api.themoviedb.org/3"
+
 const imageBaseURL = "https://image.tmdb.org/t/p"
 
 type Client struct {
 	apiKey     string
 	httpClient *http.Client
+	baseURL    string
 }
 
 func NewClient(apiKey string) *Client {
+	return NewClientWithBaseURL(apiKey, baseURL)
+}
+
+// NewClientWithBaseURL creates a client pointing to a custom TMDB-compatible
+// API base URL (useful for tests/proxies).
+func NewClientWithBaseURL(apiKey, base string) *Client {
 	return &Client{
-		apiKey: apiKey,
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		apiKey:     apiKey,
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		baseURL:    base,
 	}
 }
 
@@ -298,7 +305,11 @@ func BackdropURL(path string, size string) string {
 // --- HTTP helper ---
 
 func (c *Client) get(path string, params map[string]string, target any) error {
-	u, _ := url.Parse(baseURL + path)
+	base := c.baseURL
+	if base == "" {
+		base = baseURL
+	}
+	u, _ := url.Parse(base + path)
 	q := u.Query()
 	q.Set("api_key", c.apiKey)
 	for k, v := range params {
@@ -373,14 +384,14 @@ func (c *Client) GetWatchProviders(mediaType string, id int, region string) ([]W
 
 // UpcomingEpisode represents the next airing episode for a show
 type UpcomingEpisode struct {
-	ShowID      int     `json:"show_id"`
-	ShowName    string  `json:"show_name"`
-	PosterURL   string  `json:"poster_url"`
-	EpisodeName string  `json:"episode_name"`
-	Season      int     `json:"season"`
-	Episode     int     `json:"episode"`
-	AirDate     string  `json:"air_date"`
-	Overview    string  `json:"overview"`
+	ShowID      int    `json:"show_id"`
+	ShowName    string `json:"show_name"`
+	PosterURL   string `json:"poster_url"`
+	EpisodeName string `json:"episode_name"`
+	Season      int    `json:"season"`
+	Episode     int    `json:"episode"`
+	AirDate     string `json:"air_date"`
+	Overview    string `json:"overview"`
 }
 
 // GetNextEpisodeToAir returns next airing episode info for a show

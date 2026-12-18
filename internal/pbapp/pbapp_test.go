@@ -40,6 +40,13 @@ func createUserRecord(t *testing.T, app core.App, username, password string) *co
 	return rec
 }
 
+func TestCollectionNames(t *testing.T) {
+	names := CollectionNames()
+	if len(names) == 0 || names[0] != "users" {
+		t.Errorf("CollectionNames = %v", names)
+	}
+}
+
 func TestNativeRulesInstalled(t *testing.T) {
 	app, _ := openTestApp(t)
 

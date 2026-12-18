@@ -58,11 +58,29 @@ func TestMigrationsCreateCollectionsViewsAndRules(t *testing.T) {
 		t.Errorf("unexpected shows id autogenerate pattern: %+v", idf)
 	}
 
+	if id, err := findCollectionID(app, "shows"); err != nil || id == "" {
+		t.Errorf("findCollectionID = %q, %v", id, err)
+	}
+	if _, err := findCollectionID(app, "missing_collection"); err == nil {
+		t.Error("findCollectionID should fail for missing collection")
+	}
+
 	// Down migrations for views remove them.
 	if err := downViews(app); err != nil {
 		t.Fatalf("downViews: %v", err)
 	}
 	if _, err := app.FindCollectionByNameOrId("timeline_items"); err == nil {
 		t.Error("timeline_items should be removed by downViews")
+	}
+	// Down migration for views when already removed is a no-op.
+	if err := downViews(app); err != nil {
+		t.Fatalf("downViews second: %v", err)
+	}
+	// Full down removes the domain collections.
+	if err := down(app); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	if _, err := app.FindCollectionByNameOrId("shows"); err == nil {
+		t.Error("shows should be removed by down")
 	}
 }
