@@ -49,6 +49,30 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
+func TestLegacyHashRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		path     string
+		hashPath string
+		want     string
+	}{
+		{"/magic-login?token=abc", "/magic-login", "/#/magic-login?token=abc"},
+		{"/auth/magic?token=xyz", "/magic-login", "/#/magic-login?token=xyz"},
+		{"/reset-password?token=r", "/reset-password", "/#/reset-password?token=r"},
+		{"/invite?token=i", "/invite", "/#/invite?token=i"},
+		{"/magic-login", "/magic-login", "/#/magic-login"},
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		w := httptest.NewRecorder()
+		legacyHashRedirect(tc.hashPath)(w, req)
+		if w.Code != http.StatusFound {
+			t.Errorf("%s status = %d, want 302", tc.path, w.Code)
+		}
+		if got := w.Header().Get("Location"); got != tc.want {
+			t.Errorf("%s location = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestNewAdminMux(t *testing.T) {
 	app := pocketbase.NewWithConfig(pocketbase.Config{DefaultDataDir: t.TempDir(), HideStartBanner: true})
 	if err := app.Bootstrap(); err != nil {
