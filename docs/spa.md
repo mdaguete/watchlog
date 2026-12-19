@@ -77,7 +77,10 @@ to avoid stale CSS/JS after updates.
   the collection's `ResetPasswordTemplate` points to `{APP_URL}/#/reset-password?token={TOKEN}`
   (`internal/pbmigrations/native_auth.go`) and email is sent by the PocketBase mailer.
 - Magic login: custom `magic_links` collection, JSON endpoints `/api/magic-login` + `/api/auth/magic`,
-  email sent through the PocketBase mailer.
+  email sent through the PocketBase mailer. The emailed link uses a path-based
+  `/magic-login?token=...` URL (absolute from `watchlog_url`, falling back to the request host/proto)
+  which redirects to `/#/magic-login?token=...`; legacy `/auth/magic?token=...` links are also
+  redirected. Magic login accepts a username or email as identity.
 - Invitations: custom `invitations` collection, JSON endpoints `/api/invite` (GET/POST).
 - Setup: SPA wizard posts `/api/setup` step 1 (admin account) and step 2 (server/auth config).
 - Token: stored by the SDK in `localStorage`; every SDK request sends `Authorization: <token>`.

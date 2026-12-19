@@ -39,6 +39,18 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// legacyHashRedirect redirects pre-SPA email link paths (e.g. /auth/magic or
+// /magic-login) to the corresponding SPA hash route, preserving query params.
+func legacyHashRedirect(hashPath string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		target := "/#" + hashPath
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+	}
+}
+
 // securityHeadersMiddleware adds standard security headers to all responses.
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +316,11 @@ func main() {
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "web/spa/index.html")
 	})
+	// Legacy email link paths (pre-SPA) and path-based magic links -> SPA routes.
+	mux.HandleFunc("GET /magic-login", legacyHashRedirect("/magic-login"))
+	mux.HandleFunc("GET /auth/magic", legacyHashRedirect("/magic-login"))
+	mux.HandleFunc("GET /reset-password", legacyHashRedirect("/reset-password"))
+	mux.HandleFunc("GET /invite", legacyHashRedirect("/invite"))
 	spaFS := http.StripPrefix("/spa/", http.FileServer(http.Dir("web/spa")))
 	mux.Handle("GET /spa/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
