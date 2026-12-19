@@ -6,6 +6,7 @@ import (
 	"html"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -156,6 +157,13 @@ func (h *Handler) APIMagicLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.DB.GetUserByUsername(username)
+	if err != nil {
+		// Also accept email as identity (same as password login).
+		user, err = h.DB.GetUserByEmail(username)
+		if err != nil && strings.ToLower(username) != username {
+			user, err = h.DB.GetUserByEmail(strings.ToLower(username))
+		}
+	}
 	if err != nil || user.Email == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
@@ -166,8 +174,10 @@ func (h *Handler) APIMagicLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create link")
 		return
 	}
-	baseURL := h.getWatchLogURL()
-	magicURL := baseURL + "/#/magic-login?token=" + token
+	// Use a path-based link; the server redirects it to the SPA hash route.
+	// This survives email click trackers that strip URL fragments and keeps
+	// compatibility with legacy /auth/magic links.
+	magicURL := h.publicURL(r, "/magic-login?token="+url.QueryEscape(token))
 	lang := h.getLang(r, 0)
 	body := fmt.Sprintf(`<p>%s</p><p><a href="%s">%s</a></p>`,
 		html.EscapeString(i18n.T(lang, "magic.title")),

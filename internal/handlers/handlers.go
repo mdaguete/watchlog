@@ -110,6 +110,25 @@ func (h *Handler) getWatchLogURL() string {
 	return h.DB.GetSetting("watchlog_url")
 }
 
+// publicURL builds an absolute URL using the configured watchlog_url, falling
+// back to the request host/proto for local installs without WATCHLOG_URL.
+func (h *Handler) publicURL(r *http.Request, path string) string {
+	base := strings.TrimRight(strings.TrimSpace(h.getWatchLogURL()), "/")
+	if base == "" && r != nil {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto != "" {
+			scheme = proto
+		}
+		if r.Host != "" {
+			base = scheme + "://" + r.Host
+		}
+	}
+	return base + path
+}
+
 // syncMailSettings mirrors the legacy smtp_url/watchlog_url settings into
 // PocketBase's native SMTP/meta settings.
 func (h *Handler) syncMailSettings() {

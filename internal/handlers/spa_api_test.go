@@ -47,6 +47,36 @@ func decodeJSON(t *testing.T, w *httptest.ResponseRecorder, dst any) {
 	}
 }
 
+func TestPublicURLAndMagicLoginByEmail(t *testing.T) {
+	h, _, _ := newTestHandler(t)
+	req := httptest.NewRequest("GET", "/magic-login", nil)
+	req.Host = "watch.local"
+
+	h.DB.SetSetting("watchlog_url", "")
+	if got := h.publicURL(req, "/magic-login?token=a"); got != "http://watch.local/magic-login?token=a" {
+		t.Errorf("publicURL fallback http = %q", got)
+	}
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := h.publicURL(req, "/magic-login?token=a"); got != "https://watch.local/magic-login?token=a" {
+		t.Errorf("publicURL fallback https = %q", got)
+	}
+	h.DB.SetSetting("watchlog_url", "https://watch.example.com/")
+	if got := h.publicURL(req, "/magic-login?token=a"); got != "https://watch.example.com/magic-login?token=a" {
+		t.Errorf("publicURL configured = %q", got)
+	}
+
+	configureSMTP(h)
+	h.DB.UpdateUserEmail(1, "test@example.com")
+	sent := bindMailer(t, h, nil)
+	body := httptest.NewRequest("POST", "/api/magic-login", strings.NewReader(`{"username":"TEST@example.com"}`))
+	body.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.APIMagicLogin(w, body)
+	if w.Code != 200 || *sent != 1 {
+		t.Fatalf("magic login by email status=%d sent=%d body=%s", w.Code, *sent, w.Body.String())
+	}
+}
+
 func TestSPIAPIStatusAndMe(t *testing.T) {
 	h, userID, token := newTestHandler(t)
 	h.DB.SetSetting("setup_complete", "true")
