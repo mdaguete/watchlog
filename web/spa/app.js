@@ -1386,6 +1386,7 @@ async function renderAdmin() {
                 oidc_client_id: document.getElementById('adm-oidc-client').value.trim(),
                 oidc_client_secret: document.getElementById('adm-oidc-secret').value,
             }});
+            try { state.status = await api('/api/status'); } catch { /* ignore */ }
             toast(t('saved'));
             renderAdmin();
         } catch (err) { toast(err.message); }
@@ -1504,10 +1505,11 @@ async function renderSettingsPagePlaceholder() {}
 // ---------------- Actions (exposed for inline handlers) ----------------
 
 window.wl = {
-    logout() {
+    async logout() {
         stopRealtime();
         pb.authStore.clear();
         state.me = null;
+        try { state.status = await api('/api/status'); } catch { /* keep cached status */ }
         go('#/');
         renderAuth();
     },
