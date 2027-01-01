@@ -40,7 +40,9 @@ is stored in the `settings` collection and is never returned by the admin API
 
 - **Login**: the login screen shows a `Sign in with <Display name>` button.
   It uses PocketBase's OAuth2 flow with PKCE (default) via the vendored JS SDK
-  (popup + realtime callback to `/api/oauth2-redirect`).
+  (popup + realtime callback to `/api/oauth2-redirect`). If OIDC is the only
+  enabled login method (password and magic link disabled), the login/register
+  tabs are hidden and only the OIDC button is shown.
 - **New users**: anyone who authenticates at the IdP gets a WatchLog account
   automatically. This is allowed even when `Allow registration` is disabled, so
   OIDC can be the only sign-up method. Regular password registration still
@@ -103,3 +105,10 @@ is stored in the `settings` collection and is never returned by the admin API
 - Discovery is performed at startup and when saving the admin settings; if the
   IdP is temporarily unreachable at startup the previously saved provider config
   remains active and a warning is logged.
+- **PocketBase superuser dashboard is separate**: PocketBase's `_superusers`
+  collection does not support OAuth2/OIDC (its admin UI only offers password and
+  OTP, and OAuth2 superuser sign-up is blocked). WatchLog `is_admin` grants
+  access to WatchLog's admin UI/API (`#/admin`) but not to the PocketBase
+  dashboard (`/_/` on the admin port). Create a separate PocketBase superuser
+  with `watchdog --datadir /data superuser-create <email> <password>` if you
+  need it.

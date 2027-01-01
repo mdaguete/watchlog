@@ -88,8 +88,11 @@ to avoid stale CSS/JS after updates.
   issuer discovery and syncs the provider into the `users` collection. The SPA
   login button calls `pb.collection('users').authWithOAuth2({ provider: 'oidc' })`
   (PKCE, redirect URI `/api/oauth2-redirect`). New users are auto-provisioned via
-  OIDC only; existing users are linked by verified email; blocked users are
-  rejected by `OnRecordAuthWithOAuth2Request`. See [oidc.md](oidc.md).
+  OIDC only; existing users are linked by email (case-insensitive, even when the
+  IdP does not mark it verified); admin status can be mapped from a groups claim
+  (`users.is_admin`); blocked users are rejected by
+  `OnRecordAuthWithOAuth2Request`. When OIDC is the only login method, the
+  login/register tabs are hidden. See [oidc.md](oidc.md).
 - Setup: SPA wizard posts `/api/setup` step 1 (admin account) and step 2 (server/auth config).
 - Token: stored by the SDK in `localStorage`; every SDK request sends `Authorization: <token>`.
 - Custom JSON API calls in `app.js` send `Authorization: Bearer <token>`; `auth.GetSessionToken`
