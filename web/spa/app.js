@@ -62,6 +62,12 @@ const I18N = {
         magic_hint: 'Te enviaremos un enlace de acceso a tu email.',
         with_password: 'Entrar con contraseña', with_magic: 'Entrar con magic link',
         no_login_methods: 'No hay métodos de acceso habilitados.',
+        oidc_login_prefix: 'Entrar con', or: 'o', oidc_only_hint: 'Accede con tu proveedor OIDC.',
+        oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Permitir login con OIDC',
+        oidc_display_name: 'Nombre visible', oidc_issuer: 'Issuer URL', oidc_client_id: 'Client ID',
+        oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Dejar vacío para mantener el actual',
+        oidc_redirect_uri: 'Redirect URI a registrar en el proveedor',
+        oidc_help: 'Los usuarios nuevos se crean automáticamente al entrar por OIDC. Las cuentas existentes se enlazan por email verificado. El registro con contraseña sigue dependiendo de «Permitir registro».',
         import_tvtime: 'Importar TVTime', import_history: 'Importar historial Netflix',
         pocketbase_admin: 'Admin PocketBase', email_optional: 'Email (opcional)',
         auth_settings: 'Configuración de auth', tmdb_key: 'TMDB API Key', smtp_url: 'SMTP URL',
@@ -102,6 +108,12 @@ const I18N = {
         magic_hint: 'We will email you a sign-in link.',
         with_password: 'Sign in with password', with_magic: 'Sign in with magic link',
         no_login_methods: 'No login methods enabled.',
+        oidc_login_prefix: 'Sign in with', or: 'or', oidc_only_hint: 'Sign in with your OIDC provider.',
+        oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Allow OIDC login',
+        oidc_display_name: 'Display name', oidc_issuer: 'Issuer URL', oidc_client_id: 'Client ID',
+        oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Leave empty to keep current secret',
+        oidc_redirect_uri: 'Redirect URI to register at the provider',
+        oidc_help: 'New users are created automatically when signing in with OIDC. Existing accounts are linked by verified email. Password registration still depends on "Allow registration".',
         import_tvtime: 'Import TVTime', import_history: 'Import Netflix history',
         pocketbase_admin: 'PocketBase admin', email_optional: 'Email (optional)',
         auth_settings: 'Auth settings', tmdb_key: 'TMDB API Key', smtp_url: 'SMTP URL',
@@ -251,6 +263,8 @@ function renderAuth(mode = 'login', error = '') {
     const canRegister = status.auth_registration !== false;
     const passwordEnabled = status.auth_password !== false;
     const magicEnabled = status.auth_magic_link !== false;
+    const oidcEnabled = status.auth_oidc === true;
+    const oidcName = status.oidc_display_name || 'OIDC';
     const defaultMagic = status.auth_default_login === 'magic';
     const magicPrimary = magicEnabled && (defaultMagic || !passwordEnabled);
 
@@ -288,6 +302,8 @@ function renderAuth(mode = 'login', error = '') {
             </div>`;
     } else if (magicEnabled) {
         loginHtml = magicForm;
+    } else if (oidcEnabled) {
+        loginHtml = `<p class="text-xs text-center text-wl-gray">${esc(t('oidc_only_hint'))}</p>`;
     } else {
         loginHtml = `<p class="text-xs text-center text-wl-gray">${esc(t('no_login_methods'))}</p>`;
     }
@@ -298,6 +314,9 @@ function renderAuth(mode = 'login', error = '') {
             <h1 class="text-2xl font-serif tracking-widest uppercase text-center mb-2">WatchLog</h1>
             <p class="text-xs uppercase tracking-widest text-wl-gray text-center mb-8">${esc(t('dashboard'))}</p>
             ${error ? `<div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(error)}</div>` : ''}
+            ${oidcEnabled ? `
+            <button id="oidc-login" type="button" class="w-full py-2 mb-4 text-xs uppercase tracking-widest bg-black text-white hover:bg-wl-dark transition-colors">${esc(t('oidc_login_prefix'))} ${esc(oidcName)}</button>
+            ${(passwordEnabled || magicEnabled || canRegister) ? `<div class="flex items-center gap-2 mb-6 text-[10px] uppercase tracking-widest text-wl-gray"><span class="flex-1 border-t border-wl-border"></span>${esc(t('or'))}<span class="flex-1 border-t border-wl-border"></span></div>` : ''}` : ''}
             <div class="flex border border-wl-border mb-6">
                 <button id="tab-login" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'login' ? 'bg-black text-white' : ''}">${esc(t('login'))}</button>
                 ${canRegister ? `<button id="tab-register" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'register' ? 'bg-black text-white' : ''}">${esc(t('register'))}</button>` : ''}
@@ -313,6 +332,21 @@ function renderAuth(mode = 'login', error = '') {
     </div>`;
     document.getElementById('tab-login')?.addEventListener('click', () => renderAuth('login'));
     document.getElementById('tab-register')?.addEventListener('click', () => renderAuth('register'));
+    document.getElementById('oidc-login')?.addEventListener('click', async () => {
+        const btn = document.getElementById('oidc-login');
+        if (btn) btn.disabled = true;
+        try {
+            await pb.collection('users').authWithOAuth2({ provider: 'oidc' });
+            state.me = await api('/api/me');
+            state.lang = state.me.lang || 'es';
+            applyTheme(state.me.theme);
+            startRealtime();
+            toast(t('login'));
+            renderRoute();
+        } catch (err) {
+            renderAuth('login', pbError(err) || t('login_error'));
+        }
+    });
     document.getElementById('magic-login-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const username = document.getElementById('magic-login-username').value.trim();
@@ -1298,6 +1332,26 @@ async function renderAdmin() {
                         <option value="password" ${data.default_login === 'password' ? 'selected' : ''}>password</option>
                     </select>
                 </label>
+                <details class="border-t border-wl-border pt-3" ${data.auth_oidc_enabled ? 'open' : ''}>
+                    <summary class="text-xs uppercase tracking-widest text-wl-gray cursor-pointer">${esc(t('oidc_section'))}</summary>
+                    <div class="mt-3 space-y-3">
+                        <label class="flex items-center gap-2 text-xs"><input id="adm-oidc" type="checkbox" ${data.auth_oidc_enabled ? 'checked' : ''}> ${esc(t('oidc_enabled'))}</label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_display_name'))}
+                            <input id="adm-oidc-name" value="${esc(data.oidc_display_name || '')}" placeholder="PocketID" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                        </label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_issuer'))}
+                            <input id="adm-oidc-issuer" value="${esc(data.oidc_issuer || '')}" placeholder="https://auth.aguete.org" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                        </label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_client_id'))}
+                            <input id="adm-oidc-client" value="${esc(data.oidc_client_id || '')}" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                        </label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_client_secret'))}
+                            <input id="adm-oidc-secret" type="password" autocomplete="off" placeholder="${esc(data.oidc_client_secret_hint || t('oidc_secret_placeholder'))}" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                        </label>
+                        <p class="text-[10px] text-wl-gray break-all">${esc(t('oidc_redirect_uri'))}: <code>${esc(window.location.origin + '/api/oauth2-redirect')}</code></p>
+                        <p class="text-[10px] text-wl-gray">${esc(t('oidc_help'))}</p>
+                    </div>
+                </details>
                 <button class="px-4 py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white">${esc(t('save'))}</button>
             </form>
         </section>
@@ -1326,6 +1380,11 @@ async function renderAdmin() {
                 password_enabled: document.getElementById('adm-pass').checked,
                 magic_link_enabled: document.getElementById('adm-magic').checked,
                 default_login: document.getElementById('adm-default').value,
+                oidc_enabled: document.getElementById('adm-oidc').checked,
+                oidc_display_name: document.getElementById('adm-oidc-name').value.trim(),
+                oidc_issuer: document.getElementById('adm-oidc-issuer').value.trim(),
+                oidc_client_id: document.getElementById('adm-oidc-client').value.trim(),
+                oidc_client_secret: document.getElementById('adm-oidc-secret').value,
             }});
             toast(t('saved'));
             renderAdmin();

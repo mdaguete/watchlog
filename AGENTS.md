@@ -99,6 +99,7 @@ docker run -d -p 8080:8080 -v watchlog-data:/data -e TMDB_API_KEY=key watchlog
 | [docs/frontend.md](docs/frontend.md) | Historical frontend/design notes (HTMX pages removed; SPA in docs/spa.md) |
 | [docs/tmdb.md](docs/tmdb.md) | API client, fetch/refresh operations, episode details, search, worker |
 | [docs/mail.md](docs/mail.md) | Email: PocketBase native mailer, SMTP startup migration |
+| [docs/oidc.md](docs/oidc.md) | OIDC/OpenID Connect login (Pocket ID), settings, hooks and flow |
 | [docs/testing.md](docs/testing.md) | Test suites, commands and current coverage |
 | [docs/admin.md](docs/admin.md) | Separate PocketBase admin port, route guard, Docker exposure |
 | [docs/storage.md](docs/storage.md) | File storage: local vs S3 env vars, migration, admin UI |

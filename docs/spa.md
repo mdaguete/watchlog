@@ -82,6 +82,14 @@ to avoid stale CSS/JS after updates.
   which redirects to `/#/magic-login?token=...`; legacy `/auth/magic?token=...` links are also
   redirected. Magic login accepts a username or email as identity.
 - Invitations: custom `invitations` collection, JSON endpoints `/api/invite` (GET/POST).
+- OIDC (OpenID Connect): native PocketBase OAuth2 provider `oidc` configured from
+  the admin settings (`auth_oidc`, `oidc_issuer`, `oidc_client_id`,
+  `oidc_client_secret`, `oidc_display_name`). `internal/auth/oidc.go` performs
+  issuer discovery and syncs the provider into the `users` collection. The SPA
+  login button calls `pb.collection('users').authWithOAuth2({ provider: 'oidc' })`
+  (PKCE, redirect URI `/api/oauth2-redirect`). New users are auto-provisioned via
+  OIDC only; existing users are linked by verified email; blocked users are
+  rejected by `OnRecordAuthWithOAuth2Request`. See [oidc.md](oidc.md).
 - Setup: SPA wizard posts `/api/setup` step 1 (admin account) and step 2 (server/auth config).
 - Token: stored by the SDK in `localStorage`; every SDK request sends `Authorization: <token>`.
 - Custom JSON API calls in `app.js` send `Authorization: Bearer <token>`; `auth.GetSessionToken`
@@ -115,6 +123,10 @@ Registered when the embedded PocketBase app bootstraps:
 - `OnRecordCreate("users")` — defaults `lang=es`, `theme=system`, `blocked=false`, sequential numeric ID.
 - `OnRecordAuthWithPasswordRequest("users")` / `OnRecordAuthRequest("users")` — reject blocked users
   and password login when `auth_password=disabled`.
+- `OnRecordAuthWithOAuth2Request("users")` — rejects disabled OIDC / non-`oidc` providers / blocked
+  users and assigns a unique fallback `username` for new OIDC accounts.
+- `OnRecordCreateRequest("users")` — allows PocketBase's internal OAuth2 user creation
+  (`RequestInfoContextOAuth2`) and blocks regular registration when `auth_registration=disabled`.
 - `OnRecordAfterCreateSuccess("episodes")` — increments `user_shows.episodes_seen`, updates
   `updated_at`, clears `snoozed_until`, auto-archives completed ended/canceled shows, syncs
   `watch_stats`.
@@ -149,7 +161,7 @@ Custom endpoints in `internal/handlers/spa_api.go` (all require auth via PB bear
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| GET | `/api/status` | setup/auth/TMDB flags |
+| GET | `/api/status` | setup/auth/OIDC/TMDB flags (`auth_oidc`, `oidc_display_name`) |
 | GET | `/api/me` | profile, preferences, API keys, is_admin |
 | POST | `/api/me` | update lang/theme/region/email |
 | GET | `/api/continue-watching/json?page=N` | continue watching + new seasons |

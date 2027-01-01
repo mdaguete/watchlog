@@ -255,6 +255,14 @@ var translations = map[string]map[string]string{
 	"admin.auth_password":   {"es": "Permitir login con contraseña", "en": "Allow password login"},
 	"admin.auth_magic_link": {"es": "Permitir login con enlace mágico", "en": "Allow magic link login"},
 	"admin.auth_default":    {"es": "Método por defecto", "en": "Default method"},
+	"admin.oidc_section":    {"es": "OIDC (OpenID Connect)", "en": "OIDC (OpenID Connect)"},
+	"admin.oidc_enabled":    {"es": "Permitir login con OIDC", "en": "Allow OIDC login"},
+	"admin.oidc_display_name": {"es": "Nombre visible", "en": "Display name"},
+	"admin.oidc_issuer":     {"es": "Issuer URL", "en": "Issuer URL"},
+	"admin.oidc_client_id":  {"es": "Client ID", "en": "Client ID"},
+	"admin.oidc_client_secret": {"es": "Client Secret", "en": "Client Secret"},
+	"admin.oidc_redirect_uri": {"es": "Redirect URI a registrar en el proveedor", "en": "Redirect URI to register at the provider"},
+	"admin.oidc_help":       {"es": "Los usuarios nuevos se crean automáticamente al entrar por OIDC. Las cuentas existentes se enlazan por email verificado.", "en": "New users are created automatically when signing in with OIDC. Existing accounts are linked by verified email."},
 
 	// Admin: user management
 	"admin.users_section":       {"es": "Usuarios", "en": "Users"},
