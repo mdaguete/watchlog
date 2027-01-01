@@ -569,7 +569,7 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 		oidcCfg.Enabled = *req.OIDCEnabled
 	}
 	if v := strings.TrimSpace(req.OIDCIssuer); v != "" {
-		oidcCfg.Issuer = strings.TrimRight(v, "/")
+		oidcCfg.Issuer = auth.NormalizeOIDCIssuer(v)
 	}
 	if v := strings.TrimSpace(req.OIDCClientID); v != "" {
 		oidcCfg.ClientID = v
@@ -624,7 +624,7 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 	}
 	setBool("auth_oidc", req.OIDCEnabled)
 	if v := strings.TrimSpace(req.OIDCIssuer); v != "" {
-		h.DB.SetSetting("oidc_issuer", strings.TrimRight(v, "/"))
+		h.DB.SetSetting("oidc_issuer", auth.NormalizeOIDCIssuer(v))
 	}
 	if v := strings.TrimSpace(req.OIDCClientID); v != "" {
 		h.DB.SetSetting("oidc_client_id", v)

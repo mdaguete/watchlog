@@ -2,7 +2,7 @@
 
 WatchLog supports single sign-on through a generic OpenID Connect provider using
 PocketBase's native OAuth2/OIDC implementation. The recommended provider is
-[Pocket ID](https://pocket-id.org/) (e.g. `https://auth.aguete.org`), but any
+[Pocket ID](https://pocket-id.org/) (e.g. `https://id.example.com`), but any
 OIDC-compliant provider with discovery support works.
 
 ## Configuring Pocket ID
@@ -20,8 +20,10 @@ Sign in as the admin user and open `#/admin` → **Authentication** → **OIDC
 
 - **Allow OIDC login**: enable.
 - **Display name**: e.g. `PocketID` (used on the login button).
-- **Issuer URL**: `https://auth.aguete.org` (WatchLog fetches
-  `<issuer>/.well-known/openid-configuration` on save/startup).
+- **Issuer URL**: `https://id.example.com` or the full discovery URL
+  `https://id.example.com/.well-known/openid-configuration` (WatchLog accepts
+  both, normalizes to the issuer base and fetches the discovery document on
+  save/startup).
 - **Client ID** / **Client Secret**: from Pocket ID.
 
 Save. WatchLog validates the issuer discovery document and mirrors the provider

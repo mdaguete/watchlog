@@ -54,11 +54,23 @@ type DiscoveredOIDC struct {
 	JWKSURI               string
 }
 
+const oidcDiscoveryPath = "/.well-known/openid-configuration"
+
+// NormalizeOIDCIssuer returns the issuer base URL from either an issuer URL or
+// a full discovery document URL (with or without the
+// /.well-known/openid-configuration suffix and trailing slash).
+func NormalizeOIDCIssuer(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	s = strings.TrimSuffix(s, oidcDiscoveryPath)
+	return strings.TrimRight(s, "/")
+}
+
 // DiscoverOIDC fetches <issuer>/.well-known/openid-configuration and returns
-// the provider endpoints. The issuer in the document must match the requested
-// issuer (ignoring a trailing slash).
+// the provider endpoints. The issuer argument may be either the issuer URL or
+// the full discovery document URL. The issuer in the document must match the
+// requested issuer (ignoring a trailing slash).
 func DiscoverOIDC(ctx context.Context, issuer string) (*DiscoveredOIDC, error) {
-	issuer = strings.TrimRight(strings.TrimSpace(issuer), "/")
+	issuer = NormalizeOIDCIssuer(issuer)
 	if issuer == "" {
 		return nil, fmt.Errorf("issuer is required")
 	}
@@ -69,7 +81,7 @@ func DiscoverOIDC(ctx context.Context, issuer string) (*DiscoveredOIDC, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, issuer+oidcDiscoveryPath, nil)
 	if err != nil {
 		return nil, err
 	}

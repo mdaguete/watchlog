@@ -29,6 +29,24 @@ func oidcDiscoveryServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+func TestNormalizeOIDCIssuer(t *testing.T) {
+	cases := map[string]string{
+		"https://id.example.com":                                       "https://id.example.com",
+		"https://id.example.com/":                                      "https://id.example.com",
+		"https://id.example.com/.well-known/openid-configuration":      "https://id.example.com",
+		"https://id.example.com/.well-known/openid-configuration/":     "https://id.example.com",
+		"  https://id.example.com/.well-known/openid-configuration  ":  "https://id.example.com",
+		"https://id.example.com/oidc/.well-known/openid-configuration": "https://id.example.com/oidc",
+		"https://id.example.com/oidc":                                  "https://id.example.com/oidc",
+		"":                                                             "",
+	}
+	for in, want := range cases {
+		if got := NormalizeOIDCIssuer(in); got != want {
+			t.Errorf("NormalizeOIDCIssuer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestDiscoverOIDC(t *testing.T) {
 	srv := oidcDiscoveryServer(t)
 	doc, err := DiscoverOIDC(context.Background(), srv.URL+"/")
@@ -39,6 +57,15 @@ func TestDiscoverOIDC(t *testing.T) {
 		doc.TokenEndpoint != srv.URL+"/token" || doc.UserinfoEndpoint != srv.URL+"/userinfo" ||
 		doc.JWKSURI != srv.URL+"/jwks" {
 		t.Errorf("unexpected discovery: %+v", doc)
+	}
+
+	// Full discovery document URL is also accepted.
+	doc, err = DiscoverOIDC(context.Background(), srv.URL+"/.well-known/openid-configuration")
+	if err != nil {
+		t.Fatalf("DiscoverOIDC with discovery URL: %v", err)
+	}
+	if doc.Issuer != srv.URL {
+		t.Errorf("discovery URL issuer = %q, want %q", doc.Issuer, srv.URL)
 	}
 
 	if _, err := DiscoverOIDC(context.Background(), ""); err == nil {

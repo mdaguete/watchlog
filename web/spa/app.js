@@ -64,7 +64,8 @@ const I18N = {
         no_login_methods: 'No hay métodos de acceso habilitados.',
         oidc_login_prefix: 'Entrar con', or: 'o', oidc_only_hint: 'Accede con tu proveedor OIDC.',
         oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Permitir login con OIDC',
-        oidc_display_name: 'Nombre visible', oidc_issuer: 'Issuer URL', oidc_client_id: 'Client ID',
+        oidc_display_name: 'Nombre visible', oidc_issuer: 'Issuer URL o URL de descubrimiento', oidc_client_id: 'Client ID',
+        oidc_issuer_help: 'Puedes indicar el issuer (https://id.example.com) o la URL completa de descubrimiento (https://id.example.com/.well-known/openid-configuration).',
         oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Dejar vacío para mantener el actual',
         oidc_redirect_uri: 'Redirect URI a registrar en el proveedor',
         oidc_help: 'Los usuarios nuevos se crean automáticamente al entrar por OIDC. Las cuentas existentes se enlazan por email verificado. El registro con contraseña sigue dependiendo de «Permitir registro».',
@@ -110,7 +111,8 @@ const I18N = {
         no_login_methods: 'No login methods enabled.',
         oidc_login_prefix: 'Sign in with', or: 'or', oidc_only_hint: 'Sign in with your OIDC provider.',
         oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Allow OIDC login',
-        oidc_display_name: 'Display name', oidc_issuer: 'Issuer URL', oidc_client_id: 'Client ID',
+        oidc_display_name: 'Display name', oidc_issuer: 'Issuer URL or discovery URL', oidc_client_id: 'Client ID',
+        oidc_issuer_help: 'You can enter the issuer (https://id.example.com) or the full discovery URL (https://id.example.com/.well-known/openid-configuration).',
         oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Leave empty to keep current secret',
         oidc_redirect_uri: 'Redirect URI to register at the provider',
         oidc_help: 'New users are created automatically when signing in with OIDC. Existing accounts are linked by verified email. Password registration still depends on "Allow registration".',
@@ -1340,7 +1342,8 @@ async function renderAdmin() {
                             <input id="adm-oidc-name" value="${esc(data.oidc_display_name || '')}" placeholder="PocketID" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
                         </label>
                         <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_issuer'))}
-                            <input id="adm-oidc-issuer" value="${esc(data.oidc_issuer || '')}" placeholder="https://auth.aguete.org" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                            <input id="adm-oidc-issuer" value="${esc(data.oidc_issuer || '')}" placeholder="https://id.example.com" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                            <span class="mt-1 block text-[10px] normal-case tracking-normal text-wl-gray">${esc(t('oidc_issuer_help'))}</span>
                         </label>
                         <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_client_id'))}
                             <input id="adm-oidc-client" value="${esc(data.oidc_client_id || '')}" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">

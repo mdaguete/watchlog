@@ -67,7 +67,7 @@ func TestSPIAPIOIDCAdminAndStatus(t *testing.T) {
 	w = httptest.NewRecorder()
 	h.APIAdminSave(w, bearerRequest("POST", "/api/admin", token, map[string]any{
 		"oidc_enabled":       true,
-		"oidc_issuer":        srv.URL + "/",
+		"oidc_issuer":        srv.URL + "/.well-known/openid-configuration",
 		"oidc_client_id":     "watchlog",
 		"oidc_client_secret": "super-secret",
 		"oidc_display_name":  "PocketID",
