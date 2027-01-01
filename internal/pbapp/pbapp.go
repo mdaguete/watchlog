@@ -40,10 +40,25 @@ func Bootstrap(app *pocketbase.PocketBase) error {
 	if err := mail.SyncPocketBase(app, settingValue(app, "smtp_url"), settingValue(app, "watchlog_url")); err != nil {
 		app.Logger().Warn("failed to sync mail settings to PocketBase", "error", err)
 	}
-	if err := auth.SyncPocketBase(app, settingValue(app, "auth_registration") != "disabled", settingValue(app, "auth_password") != "disabled"); err != nil {
+	oidcCfg := OIDCConfigFromSettings(func(key string) string { return settingValue(app, key) })
+	if err := auth.SyncPocketBase(app, settingValue(app, "auth_registration") != "disabled", settingValue(app, "auth_password") != "disabled", oidcCfg.Enabled); err != nil {
 		app.Logger().Warn("failed to sync auth settings to PocketBase", "error", err)
 	}
+	if err := auth.SyncOIDC(app, oidcCfg); err != nil {
+		app.Logger().Warn("failed to sync OIDC settings to PocketBase", "error", err)
+	}
 	return nil
+}
+
+// OIDCConfigFromSettings builds the OIDC config from WatchLog settings keys.
+func OIDCConfigFromSettings(get func(key string) string) auth.OIDCConfig {
+	return auth.OIDCConfig{
+		Enabled:      get("auth_oidc") == "enabled",
+		Issuer:       get("oidc_issuer"),
+		ClientID:     get("oidc_client_id"),
+		ClientSecret: get("oidc_client_secret"),
+		DisplayName:  get("oidc_display_name"),
+	}
 }
 
 // Open creates and bootstraps a PocketBase app for the given data directory.

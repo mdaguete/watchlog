@@ -21,6 +21,7 @@ Personal TV show and movie tracking app. Self-hosted replacement for TVTime, bui
 - **Instant search** — search your library with the SPA
 - **i18n** — Spanish and English, auto-detected or user-selected
 - **Multi-user** — each user has their own library and preferences
+- **OIDC / SSO** — OpenID Connect login (Pocket ID, etc.) with PKCE, group-based admin mapping and email account linking — see [docs/oidc.md](docs/oidc.md)
 - **Themes** — system, light, dark, or native iOS look per user
 - **MCP server** — AI agent integration with 14 tools and API key auth
 - **Email notifications** — styled HTML emails for magic links and password reset
@@ -214,7 +215,7 @@ web/spa/             SPA frontend (PocketBase JS SDK, hash router)
 internal/i18n/       Internationalization (ES/EN)
 internal/importer/   CSV import logic (TVTime)
 internal/tmdb/       TMDB API client
-internal/auth/       Password hashing, PocketBase auth tokens, cookies
+internal/auth/       Password hashing, PocketBase auth tokens/cookies, OIDC config/discovery
 internal/mail/       SMTP email sending
 internal/ratelimit/  Login rate limiting
 internal/cache/      Disk image cache
@@ -246,7 +247,7 @@ GoReleaser builds for linux/darwin × amd64/arm64 and includes web templates in 
 - **Build**: Make + GoReleaser
 - **Container**: Distroless (nonroot)
 - **Dev**: Nix flake (devShell)
-- **Auth**: PocketBase auth collection (bcrypt passwords, JWT auth tokens), cookie session
+- **Auth**: PocketBase auth collection (bcrypt passwords, JWT auth tokens, magic links, native OIDC/OAuth2), cookie session
 - **Email**: PocketBase native mailer (`app.NewMailClient`), SMTP migrated from legacy settings on startup
 - **i18n**: Spanish/English with browser detection + user preference
 

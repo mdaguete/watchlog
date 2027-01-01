@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -19,12 +20,37 @@ import (
 
 // --- SPA API (JSON endpoints used by the PocketBase-SDK single page app) ---
 
+func (h *Handler) oidcConfig() auth.OIDCConfig {
+	return auth.OIDCConfig{
+		Enabled:      h.DB.GetSetting("auth_oidc") == "enabled",
+		Issuer:       h.DB.GetSetting("oidc_issuer"),
+		ClientID:     h.DB.GetSetting("oidc_client_id"),
+		ClientSecret: h.DB.GetSetting("oidc_client_secret"),
+		DisplayName:  h.DB.GetSetting("oidc_display_name"),
+	}
+}
+
+// syncAuthSettings mirrors the auth settings (including OIDC) into the
+// PocketBase users collection.
+func (h *Handler) syncAuthSettings() {
+	cfg := h.oidcConfig()
+	if err := auth.SyncPocketBase(h.DB.App(), h.DB.GetSetting("auth_registration") != "disabled", h.DB.GetSetting("auth_password") != "disabled", cfg.Enabled); err != nil {
+		log.Printf("auth: failed to sync PocketBase auth settings: %v", err)
+	}
+	if err := auth.SyncOIDC(h.DB.App(), cfg); err != nil {
+		log.Printf("auth: failed to sync OIDC settings: %v", err)
+	}
+}
+
 func (h *Handler) APIStatus(w http.ResponseWriter, r *http.Request) {
+	oidc := h.oidcConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"setup_complete":     h.DB.GetSetting("setup_complete") == "true",
 		"auth_registration":  h.DB.GetSetting("auth_registration") != "disabled",
 		"auth_password":      h.DB.GetSetting("auth_password") != "disabled",
 		"auth_magic_link":    h.DB.GetSetting("auth_magic_link") != "disabled",
+		"auth_oidc":          oidc.Enabled && oidc.Configured(),
+		"oidc_display_name":  oidc.EffectiveDisplayName(),
 		"auth_default_login": h.getDefaultLogin(),
 		"tmdb_enabled":       h.TMDB != nil && h.TMDB.Enabled(),
 	})
@@ -85,7 +111,7 @@ func (h *Handler) APISetup(w http.ResponseWriter, r *http.Request) {
 		if userID == 0 {
 			return
 		}
-		if userID != 1 {
+		if !h.isAdminUser(userID) {
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -121,9 +147,7 @@ func (h *Handler) APISetup(w http.ResponseWriter, r *http.Request) {
 			h.DB.SetSetting("auth_default_login", req.DefaultLogin)
 		}
 		h.DB.SetSetting("setup_complete", "true")
-		if err := auth.SyncPocketBase(h.DB.App(), h.DB.GetSetting("auth_registration") != "disabled", h.DB.GetSetting("auth_password") != "disabled"); err != nil {
-			log.Printf("auth: failed to sync PocketBase auth settings: %v", err)
-		}
+		h.syncAuthSettings()
 		log.Printf("ACTION: setup server configuration saved")
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	default:
@@ -275,7 +299,7 @@ func (h *Handler) meData(userID int64) map[string]any {
 		"lang":     h.DB.GetUserLang(userID),
 		"theme":    h.DB.GetUserTheme(userID),
 		"region":   h.DB.GetUserRegion(userID),
-		"is_admin": userID == 1,
+		"is_admin": h.isAdminUser(userID),
 		"api_keys": keys,
 	}
 }
@@ -468,12 +492,27 @@ func (h *Handler) APITMDBSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) apiAdminData() map[string]any {
+	oidc := h.oidcConfig()
 	data := map[string]any{
 		"watchlog_url":         h.DB.GetSetting("watchlog_url"),
 		"registration_enabled": h.DB.GetSetting("auth_registration") != "disabled",
 		"password_enabled":     h.DB.GetSetting("auth_password") != "disabled",
 		"magic_link_enabled":   h.DB.GetSetting("auth_magic_link") != "disabled",
+		"auth_oidc_enabled":    oidc.Enabled,
+		"oidc_issuer":          oidc.Issuer,
+		"oidc_client_id":       oidc.ClientID,
+		"oidc_display_name":    oidc.DisplayName,
+		"oidc_groups_claim":    h.DB.GetSetting("oidc_groups_claim"),
+		"oidc_admin_groups":    h.DB.GetSetting("oidc_admin_groups"),
 		"default_login":        h.getDefaultLogin(),
+	}
+	if oidc.ClientSecret != "" {
+		data["oidc_client_secret_set"] = true
+		hint := "••••"
+		if len(oidc.ClientSecret) >= 4 {
+			hint += oidc.ClientSecret[len(oidc.ClientSecret)-4:]
+		}
+		data["oidc_client_secret_hint"] = hint
 	}
 	tmdbKey := h.DB.GetSetting("tmdb_api_key")
 	if tmdbKey != "" {
@@ -508,17 +547,52 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		TMDBKey      string `json:"tmdb_key"`
-		SMTPURL      string `json:"smtp_url"`
-		WatchLogURL  string `json:"watchlog_url"`
-		Registration *bool  `json:"registration_enabled"`
-		Password     *bool  `json:"password_enabled"`
-		MagicLink    *bool  `json:"magic_link_enabled"`
-		DefaultLogin string `json:"default_login"`
+		TMDBKey          string  `json:"tmdb_key"`
+		SMTPURL          string  `json:"smtp_url"`
+		WatchLogURL      string  `json:"watchlog_url"`
+		Registration     *bool   `json:"registration_enabled"`
+		Password         *bool   `json:"password_enabled"`
+		MagicLink        *bool   `json:"magic_link_enabled"`
+		DefaultLogin     string  `json:"default_login"`
+		OIDCEnabled      *bool   `json:"oidc_enabled"`
+		OIDCIssuer       string  `json:"oidc_issuer"`
+		OIDCClientID     string  `json:"oidc_client_id"`
+		OIDCClientSecret string  `json:"oidc_client_secret"`
+		OIDCDisplayName  string  `json:"oidc_display_name"`
+		OIDCGroupsClaim  *string `json:"oidc_groups_claim"`
+		OIDCAdminGroups  *string `json:"oidc_admin_groups"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
+	}
+
+	// Validate the OIDC candidate before mutating any setting.
+	oidcCfg := h.oidcConfig()
+	if req.OIDCEnabled != nil {
+		oidcCfg.Enabled = *req.OIDCEnabled
+	}
+	if v := strings.TrimSpace(req.OIDCIssuer); v != "" {
+		oidcCfg.Issuer = auth.NormalizeOIDCIssuer(v)
+	}
+	if v := strings.TrimSpace(req.OIDCClientID); v != "" {
+		oidcCfg.ClientID = v
+	}
+	if req.OIDCClientSecret != "" {
+		oidcCfg.ClientSecret = req.OIDCClientSecret
+	}
+	if v := strings.TrimSpace(req.OIDCDisplayName); v != "" {
+		oidcCfg.DisplayName = v
+	}
+	if oidcCfg.Enabled {
+		if !oidcCfg.Configured() {
+			writeError(w, http.StatusBadRequest, "OIDC configuration incomplete: issuer, client_id and client_secret are required")
+			return
+		}
+		if _, err := auth.DiscoverOIDC(context.Background(), oidcCfg.Issuer); err != nil {
+			writeError(w, http.StatusBadRequest, "OIDC discovery failed: "+err.Error())
+			return
+		}
 	}
 	if strings.TrimSpace(req.TMDBKey) != "" {
 		key := strings.TrimSpace(req.TMDBKey)
@@ -552,9 +626,30 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 	if req.DefaultLogin == "password" || req.DefaultLogin == "magic" {
 		h.DB.SetSetting("auth_default_login", req.DefaultLogin)
 	}
-	if err := auth.SyncPocketBase(h.DB.App(), h.DB.GetSetting("auth_registration") != "disabled", h.DB.GetSetting("auth_password") != "disabled"); err != nil {
-		log.Printf("auth: failed to sync PocketBase auth settings: %v", err)
+	setBool("auth_oidc", req.OIDCEnabled)
+	if v := strings.TrimSpace(req.OIDCIssuer); v != "" {
+		h.DB.SetSetting("oidc_issuer", auth.NormalizeOIDCIssuer(v))
 	}
+	if v := strings.TrimSpace(req.OIDCClientID); v != "" {
+		h.DB.SetSetting("oidc_client_id", v)
+	}
+	if req.OIDCClientSecret != "" {
+		h.DB.SetSetting("oidc_client_secret", req.OIDCClientSecret)
+	}
+	if v := strings.TrimSpace(req.OIDCDisplayName); v != "" {
+		h.DB.SetSetting("oidc_display_name", v)
+	}
+	if req.OIDCGroupsClaim != nil {
+		claim := strings.TrimSpace(*req.OIDCGroupsClaim)
+		if claim == "" {
+			claim = "groups"
+		}
+		h.DB.SetSetting("oidc_groups_claim", claim)
+	}
+	if req.OIDCAdminGroups != nil {
+		h.DB.SetSetting("oidc_admin_groups", strings.TrimSpace(*req.OIDCAdminGroups))
+	}
+	h.syncAuthSettings()
 	writeJSON(w, http.StatusOK, h.apiAdminData())
 }
 
@@ -619,7 +714,7 @@ func (h *Handler) APIAdminToggleBlock(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if targetID == 1 {
+	if targetID == 1 || h.DB.IsUserAdmin(targetID) {
 		writeError(w, http.StatusBadRequest, "cannot block admin")
 		return
 	}
@@ -636,7 +731,7 @@ func (h *Handler) APIAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if targetID == 1 {
+	if targetID == 1 || h.DB.IsUserAdmin(targetID) {
 		writeError(w, http.StatusBadRequest, "cannot delete admin")
 		return
 	}

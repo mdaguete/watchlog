@@ -155,14 +155,20 @@ func (h *Handler) getDefaultLogin() string {
 	return d
 }
 
-// requireAdmin ensures the request comes from the admin user (id 1). It writes
-// a 403 JSON error and returns 0 when the caller is not the admin.
+// isAdminUser reports whether the user is an admin (legacy admin id 1 or
+// flagged via OIDC groups / users.is_admin).
+func (h *Handler) isAdminUser(userID int64) bool {
+	return userID == 1 || h.DB.IsUserAdmin(userID)
+}
+
+// requireAdmin ensures the request comes from an admin user. It writes a 403
+// JSON error and returns 0 when the caller is not an admin.
 func (h *Handler) requireAdmin(w http.ResponseWriter, r *http.Request) int64 {
 	userID := h.requireAuth(w, r)
 	if userID == 0 {
 		return 0
 	}
-	if userID != 1 {
+	if !h.isAdminUser(userID) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return 0
 	}
