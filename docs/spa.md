@@ -124,7 +124,8 @@ Registered when the embedded PocketBase app bootstraps:
 - `OnRecordAuthWithPasswordRequest("users")` / `OnRecordAuthRequest("users")` — reject blocked users
   and password login when `auth_password=disabled`.
 - `OnRecordAuthWithOAuth2Request("users")` — rejects disabled OIDC / non-`oidc` providers / blocked
-  users and assigns a unique fallback `username` for new OIDC accounts.
+  users; links existing accounts by email (case-insensitive), syncs `is_admin` from the configured
+  groups claim/admin groups, and assigns a unique fallback `username` for new OIDC accounts.
 - `OnRecordCreateRequest("users")` — allows PocketBase's internal OAuth2 user creation
   (`RequestInfoContextOAuth2`) and blocks regular registration when `auth_registration=disabled`.
 - `OnRecordAfterCreateSuccess("episodes")` — increments `user_shows.episodes_seen`, updates

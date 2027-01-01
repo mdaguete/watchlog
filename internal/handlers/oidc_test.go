@@ -3,8 +3,11 @@ package handlers
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mdaguete/watchlog/internal/auth"
 )
 
 func TestSPIAPIOIDCAdminAndStatus(t *testing.T) {
@@ -71,6 +74,8 @@ func TestSPIAPIOIDCAdminAndStatus(t *testing.T) {
 		"oidc_client_id":     "watchlog",
 		"oidc_client_secret": "super-secret",
 		"oidc_display_name":  "PocketID",
+		"oidc_groups_claim":  "roles",
+		"oidc_admin_groups":  "watchlog-admins, devs",
 	}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("OIDC admin save status = %d body=%s", w.Code, w.Body.String())
@@ -105,6 +110,9 @@ func TestSPIAPIOIDCAdminAndStatus(t *testing.T) {
 	if admin["auth_oidc_enabled"] != true || admin["oidc_client_secret_set"] != true {
 		t.Errorf("admin OIDC fields = %v", admin)
 	}
+	if admin["oidc_groups_claim"] != "roles" || admin["oidc_admin_groups"] != "watchlog-admins, devs" {
+		t.Errorf("admin OIDC groups fields = %v / %v", admin["oidc_groups_claim"], admin["oidc_admin_groups"])
+	}
 	if hint, _ := admin["oidc_client_secret_hint"].(string); !strings.HasSuffix(hint, "cret") {
 		t.Errorf("secret hint = %q", hint)
 	}
@@ -123,5 +131,75 @@ func TestSPIAPIOIDCAdminAndStatus(t *testing.T) {
 	}
 	if st := status(); st["auth_oidc"] != false {
 		t.Errorf("auth_oidc after disable = %v", st["auth_oidc"])
+	}
+}
+
+func TestOIDCAdminFlagGrantsAdminAccess(t *testing.T) {
+	h, _, adminToken := newTestHandler(t)
+	hash, _ := auth.HashPassword("pass1234")
+	uid, err := h.DB.CreateUser("oidcadmin", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userToken := h.Sessions.Create(uid)
+
+	// Non-admin user is rejected from admin endpoints.
+	w := httptest.NewRecorder()
+	h.APIAdminGet(w, bearerRequest("GET", "/api/admin", userToken, nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin admin get status = %d, want 403", w.Code)
+	}
+
+	// OIDC group mapping sets is_admin; /api/me reports it and admin endpoints
+	// become accessible.
+	h.DB.SetUserAdmin(uid, true)
+	w = httptest.NewRecorder()
+	h.APIMeGet(w, bearerRequest("GET", "/api/me", userToken, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("me status = %d body=%s", w.Code, w.Body.String())
+	}
+	var me map[string]any
+	decodeJSON(t, w, &me)
+	if me["is_admin"] != true {
+		t.Errorf("is_admin = %v, want true", me["is_admin"])
+	}
+	w = httptest.NewRecorder()
+	h.APIAdminGet(w, bearerRequest("GET", "/api/admin", userToken, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin get as OIDC admin status = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Admins cannot be blocked or deleted.
+	w = httptest.NewRecorder()
+	req := bearerRequest("POST", "/api/admin/users/"+strconv.FormatInt(uid, 10)+"/block", adminToken, nil)
+	req.SetPathValue("id", strconv.FormatInt(uid, 10))
+	h.APIAdminToggleBlock(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("block admin status = %d, want 400", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req = bearerRequest("DELETE", "/api/admin/users/"+strconv.FormatInt(uid, 10), adminToken, nil)
+	req.SetPathValue("id", strconv.FormatInt(uid, 10))
+	h.APIAdminDeleteUser(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("delete admin status = %d, want 400", w.Code)
+	}
+
+	// The admin list exposes the is_admin flag.
+	users, err := h.DB.ListAllUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, u := range users {
+		if u.ID == uid {
+			found = true
+			if !u.IsAdmin {
+				t.Error("ListAllUsers is_admin = false for OIDC admin")
+			}
+		}
+	}
+	if !found {
+		t.Error("created admin user not listed")
 	}
 }

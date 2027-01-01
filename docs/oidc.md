@@ -25,6 +25,11 @@ Sign in as the admin user and open `#/admin` → **Authentication** → **OIDC
   both, normalizes to the issuer base and fetches the discovery document on
   save/startup).
 - **Client ID** / **Client Secret**: from Pocket ID.
+- **Groups claim** (optional, default `groups`): claim returned by the IdP with
+  the user's groups (for Pocket ID, `groups`).
+- **Admin groups** (optional, comma-separated): any user whose groups claim
+  contains one of these groups is marked as admin (`users.is_admin`) on OIDC
+  login. Leave empty to disable group-based admin mapping.
 
 Save. WatchLog validates the issuer discovery document and mirrors the provider
 into the PocketBase `users` auth collection (`OAuth2` config). The client secret
@@ -40,10 +45,16 @@ is stored in the `settings` collection and is never returned by the admin API
   automatically. This is allowed even when `Allow registration` is disabled, so
   OIDC can be the only sign-up method. Regular password registration still
   respects `Allow registration`.
-- **Existing users**: PocketBase links an existing `users` record by verified
-  email (`email_verified=true` claim from the IdP), so existing accounts keep
-  their library. If the IdP does not mark the email as verified, the account
-  will not be linked automatically.
+- **Existing users**: WatchLog links an existing `users` record by email
+  (case-insensitive, from the `email` claim even when the IdP doesn't mark it
+  as verified), so existing accounts keep their library and password. PocketBase
+  also links verified emails natively.
+- **Admins from groups**: if `oidc_admin_groups` is configured and the user's
+  groups claim (default `groups`, configurable via `oidc_groups_claim`)
+  contains one of those groups, the user is flagged `is_admin` on login and can
+  access the admin panel/API. The flag is re-evaluated on every OIDC login
+  (removed from the group → no longer admin). The legacy admin user `id=1` is
+  always admin and cannot be blocked or deleted.
 - **Usernames**: the collection requires a username. `preferred_username` is
   used when available; otherwise WatchLog derives a unique fallback from the
   email local part, name or `sub` (`oidc_<sub>`).
@@ -62,6 +73,8 @@ is stored in the `settings` collection and is never returned by the admin API
 | `oidc_client_id` | OIDC client ID |
 | `oidc_client_secret` | OIDC client secret |
 | `oidc_display_name` | Label shown on the login button (default `OIDC`) |
+| `oidc_groups_claim` | Claim name with the user groups (default `groups`) |
+| `oidc_admin_groups` | Comma-separated groups that grant admin (`users.is_admin`) |
 
 ## Implementation notes
 
@@ -70,7 +83,10 @@ is stored in the `settings` collection and is never returned by the admin API
   public when OIDC is enabled (PocketBase creates OIDC users through its internal
   record create endpoint) while hooks gate non-OIDC registration.
 - `internal/pbapp/hooks.go` — `OnRecordAuthWithOAuth2Request` rejects disabled
-  OIDC, non-`oidc` providers and blocked users, and fills the username fallback.
+  OIDC, non-`oidc` providers and blocked users; links existing accounts by
+  email (preserving their password), syncs `is_admin` from the groups claim and
+  fills the username fallback.
+- `internal/pbmigrations/oidc_admin.go` — adds the `users.is_admin` field.
 - `internal/handlers/spa_api.go` — `/api/status` exposes `auth_oidc` and
   `oidc_display_name`; `/api/admin` reads/saves OIDC settings with discovery
   validation and never returns the client secret.

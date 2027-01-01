@@ -1,10 +1,13 @@
 package pbapp
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -127,8 +130,9 @@ func registerHooks(app core.App) {
 	}
 }
 
-// prepareOAuth2Auth enforces WatchLog's OIDC rules and fills a fallback
-// username for newly provisioned OIDC users.
+// prepareOAuth2Auth enforces WatchLog's OIDC rules, links existing accounts by
+// email, syncs admin status from the configured groups claim and fills a
+// fallback username for newly provisioned OIDC users.
 func prepareOAuth2Auth(e *core.RecordAuthWithOAuth2RequestEvent) error {
 	if e.ProviderName != "oidc" {
 		return e.BadRequestError("Unsupported OAuth2 provider", nil)
@@ -136,9 +140,33 @@ func prepareOAuth2Auth(e *core.RecordAuthWithOAuth2RequestEvent) error {
 	if settingValue(e.App, "auth_oidc") != "enabled" {
 		return e.BadRequestError("OIDC login is disabled", nil)
 	}
-	if e.Record != nil && e.Record.GetBool("blocked") {
-		return e.BadRequestError("Account blocked", nil)
+
+	email := oidcEmail(e.OAuth2User)
+
+	// Link existing WatchLog accounts by email even when the IdP doesn't mark
+	// the email as verified (PocketBase only auto-links verified emails).
+	if e.Record == nil && email != "" {
+		if rec, err := findUserByEmail(e.App, email); err == nil && rec != nil {
+			e.Record = rec
+			e.IsNewRecord = false
+		}
 	}
+	if e.Record != nil {
+		if e.Record.GetBool("blocked") {
+			return e.BadRequestError("Account blocked", nil)
+		}
+		// Preserve the existing password on the first OIDC link: PocketBase
+		// resets it for unverified records as anti-hijack protection, but here
+		// the email has been matched against the IdP account.
+		if !e.Record.Verified() && email != "" && strings.EqualFold(e.Record.Email(), email) {
+			e.Record.SetVerified(true)
+			if err := e.App.SaveNoValidate(e.Record); err != nil {
+				return err
+			}
+		}
+	}
+
+	admin := oidcAdminFromGroups(e.App, e.OAuth2User)
 	if e.IsNewRecord {
 		if e.CreateData == nil {
 			e.CreateData = map[string]any{}
@@ -146,8 +174,105 @@ func prepareOAuth2Auth(e *core.RecordAuthWithOAuth2RequestEvent) error {
 		if v, _ := e.CreateData["username"].(string); strings.TrimSpace(v) == "" {
 			e.CreateData["username"] = oidcUsername(e.App, e.OAuth2User)
 		}
+		e.CreateData["is_admin"] = admin
+	} else if e.Record != nil {
+		wantAdmin := admin || e.Record.Id == "1"
+		if e.Record.GetBool("is_admin") != wantAdmin {
+			e.Record.Set("is_admin", wantAdmin)
+			if err := e.App.SaveNoValidate(e.Record); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// oidcEmail returns the verified or raw email claim from the OIDC user.
+func oidcEmail(user *pbauth.AuthUser) string {
+	if user == nil {
+		return ""
+	}
+	if e := strings.TrimSpace(user.Email); e != "" {
+		return e
+	}
+	if raw, ok := user.RawUser["email"].(string); ok {
+		return strings.TrimSpace(raw)
+	}
+	return ""
+}
+
+func findUserByEmail(app core.App, email string) (*core.Record, error) {
+	var id string
+	err := app.NonconcurrentDB().NewQuery("SELECT id FROM users WHERE lower(email) = lower({:email}) LIMIT 1").
+		Bind(dbx.Params{"email": email}).Row(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return app.FindRecordById("users", id)
+}
+
+// oidcAdminFromGroups reports whether the user's groups claim matches any of
+// the configured admin groups (comma-separated setting).
+func oidcAdminFromGroups(app core.App, user *pbauth.AuthUser) bool {
+	if user == nil {
+		return false
+	}
+	wanted := parseGroupList(settingValue(app, "oidc_admin_groups"))
+	if len(wanted) == 0 {
+		return false
+	}
+	claim := strings.TrimSpace(settingValue(app, "oidc_groups_claim"))
+	if claim == "" {
+		claim = "groups"
+	}
+	for _, group := range claimStringList(user.RawUser[claim]) {
+		if _, ok := wanted[group]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func parseGroupList(raw string) map[string]struct{} {
+	groups := map[string]struct{}{}
+	for _, part := range strings.Split(raw, ",") {
+		if g := strings.TrimSpace(part); g != "" {
+			groups[g] = struct{}{}
+		}
+	}
+	return groups
+}
+
+func claimStringList(value any) []string {
+	switch v := value.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case string:
+		return strings.FieldsFunc(v, func(r rune) bool {
+			return r == ',' || unicode.IsSpace(r)
+		})
+	default:
+		return nil
+	}
 }
 
 func settingValue(app core.App, key string) string {

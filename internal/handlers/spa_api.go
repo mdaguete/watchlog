@@ -111,7 +111,7 @@ func (h *Handler) APISetup(w http.ResponseWriter, r *http.Request) {
 		if userID == 0 {
 			return
 		}
-		if userID != 1 {
+		if !h.isAdminUser(userID) {
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -299,7 +299,7 @@ func (h *Handler) meData(userID int64) map[string]any {
 		"lang":     h.DB.GetUserLang(userID),
 		"theme":    h.DB.GetUserTheme(userID),
 		"region":   h.DB.GetUserRegion(userID),
-		"is_admin": userID == 1,
+		"is_admin": h.isAdminUser(userID),
 		"api_keys": keys,
 	}
 }
@@ -502,6 +502,8 @@ func (h *Handler) apiAdminData() map[string]any {
 		"oidc_issuer":          oidc.Issuer,
 		"oidc_client_id":       oidc.ClientID,
 		"oidc_display_name":    oidc.DisplayName,
+		"oidc_groups_claim":    h.DB.GetSetting("oidc_groups_claim"),
+		"oidc_admin_groups":    h.DB.GetSetting("oidc_admin_groups"),
 		"default_login":        h.getDefaultLogin(),
 	}
 	if oidc.ClientSecret != "" {
@@ -545,18 +547,20 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		TMDBKey          string `json:"tmdb_key"`
-		SMTPURL          string `json:"smtp_url"`
-		WatchLogURL      string `json:"watchlog_url"`
-		Registration     *bool  `json:"registration_enabled"`
-		Password         *bool  `json:"password_enabled"`
-		MagicLink        *bool  `json:"magic_link_enabled"`
-		DefaultLogin     string `json:"default_login"`
-		OIDCEnabled      *bool  `json:"oidc_enabled"`
-		OIDCIssuer       string `json:"oidc_issuer"`
-		OIDCClientID     string `json:"oidc_client_id"`
-		OIDCClientSecret string `json:"oidc_client_secret"`
-		OIDCDisplayName  string `json:"oidc_display_name"`
+		TMDBKey          string  `json:"tmdb_key"`
+		SMTPURL          string  `json:"smtp_url"`
+		WatchLogURL      string  `json:"watchlog_url"`
+		Registration     *bool   `json:"registration_enabled"`
+		Password         *bool   `json:"password_enabled"`
+		MagicLink        *bool   `json:"magic_link_enabled"`
+		DefaultLogin     string  `json:"default_login"`
+		OIDCEnabled      *bool   `json:"oidc_enabled"`
+		OIDCIssuer       string  `json:"oidc_issuer"`
+		OIDCClientID     string  `json:"oidc_client_id"`
+		OIDCClientSecret string  `json:"oidc_client_secret"`
+		OIDCDisplayName  string  `json:"oidc_display_name"`
+		OIDCGroupsClaim  *string `json:"oidc_groups_claim"`
+		OIDCAdminGroups  *string `json:"oidc_admin_groups"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
@@ -635,6 +639,16 @@ func (h *Handler) APIAdminSave(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(req.OIDCDisplayName); v != "" {
 		h.DB.SetSetting("oidc_display_name", v)
 	}
+	if req.OIDCGroupsClaim != nil {
+		claim := strings.TrimSpace(*req.OIDCGroupsClaim)
+		if claim == "" {
+			claim = "groups"
+		}
+		h.DB.SetSetting("oidc_groups_claim", claim)
+	}
+	if req.OIDCAdminGroups != nil {
+		h.DB.SetSetting("oidc_admin_groups", strings.TrimSpace(*req.OIDCAdminGroups))
+	}
 	h.syncAuthSettings()
 	writeJSON(w, http.StatusOK, h.apiAdminData())
 }
@@ -700,7 +714,7 @@ func (h *Handler) APIAdminToggleBlock(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if targetID == 1 {
+	if targetID == 1 || h.DB.IsUserAdmin(targetID) {
 		writeError(w, http.StatusBadRequest, "cannot block admin")
 		return
 	}
@@ -717,7 +731,7 @@ func (h *Handler) APIAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if targetID == 1 {
+	if targetID == 1 || h.DB.IsUserAdmin(targetID) {
 		writeError(w, http.StatusBadRequest, "cannot delete admin")
 		return
 	}

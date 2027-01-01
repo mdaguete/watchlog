@@ -66,6 +66,9 @@ const I18N = {
         oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Permitir login con OIDC',
         oidc_display_name: 'Nombre visible', oidc_issuer: 'Issuer URL o URL de descubrimiento', oidc_client_id: 'Client ID',
         oidc_issuer_help: 'Puedes indicar el issuer (https://id.example.com) o la URL completa de descubrimiento (https://id.example.com/.well-known/openid-configuration).',
+        oidc_groups_claim: 'Claim de grupos', oidc_admin_groups: 'Grupos admin',
+        oidc_groups_claim_help: 'Nombre del claim que contiene los grupos (por defecto groups).',
+        oidc_admin_groups_help: 'Lista separada por comas. Si el claim de grupos del usuario contiene alguno de estos grupos, se marca como administrador al iniciar sesión por OIDC.',
         oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Dejar vacío para mantener el actual',
         oidc_redirect_uri: 'Redirect URI a registrar en el proveedor',
         oidc_help: 'Los usuarios nuevos se crean automáticamente al entrar por OIDC. Las cuentas existentes se enlazan por email verificado. El registro con contraseña sigue dependiendo de «Permitir registro».',
@@ -113,6 +116,9 @@ const I18N = {
         oidc_section: 'OIDC (OpenID Connect)', oidc_enabled: 'Allow OIDC login',
         oidc_display_name: 'Display name', oidc_issuer: 'Issuer URL or discovery URL', oidc_client_id: 'Client ID',
         oidc_issuer_help: 'You can enter the issuer (https://id.example.com) or the full discovery URL (https://id.example.com/.well-known/openid-configuration).',
+        oidc_groups_claim: 'Groups claim', oidc_admin_groups: 'Admin groups',
+        oidc_groups_claim_help: 'Claim name containing the groups (default groups).',
+        oidc_admin_groups_help: 'Comma-separated list. If the user groups claim contains any of these groups, they are marked as admin when signing in with OIDC.',
         oidc_client_secret: 'Client Secret', oidc_secret_placeholder: 'Leave empty to keep current secret',
         oidc_redirect_uri: 'Redirect URI to register at the provider',
         oidc_help: 'New users are created automatically when signing in with OIDC. Existing accounts are linked by verified email. Password registration still depends on "Allow registration".',
@@ -1298,9 +1304,9 @@ async function renderAdmin() {
         <td class="py-2 text-xs">${esc(u.username)}</td>
         <td class="py-2 text-xs text-wl-gray">${esc(u.email || '')}</td>
         <td class="py-2 text-xs">${u.shows} / ${u.movies} / ${u.episodes}</td>
-        <td class="py-2 text-xs">${u.blocked ? 'BLOCKED' : ''}</td>
+        <td class="py-2 text-xs">${u.is_admin ? 'ADMIN ' : ''}${u.blocked ? 'BLOCKED' : ''}</td>
         <td class="py-2 text-right">
-            ${u.id !== 1 ? `<button onclick="window.wl.adminBlock('${esc(u.id)}')" class="text-[10px] uppercase tracking-widest border border-wl-border px-2 py-1 mr-1">${esc(u.blocked ? t('unblock') : t('block'))}</button>
+            ${(u.id !== 1 && !u.is_admin) ? `<button onclick="window.wl.adminBlock('${esc(u.id)}')" class="text-[10px] uppercase tracking-widest border border-wl-border px-2 py-1 mr-1">${esc(u.blocked ? t('unblock') : t('block'))}</button>
             <button onclick="window.wl.adminDeleteUser('${esc(u.id)}')" class="text-[10px] uppercase tracking-widest border border-wl-border px-2 py-1">${esc(t('delete'))}</button>` : ''}
         </td>
     </tr>`).join('');
@@ -1351,6 +1357,14 @@ async function renderAdmin() {
                         <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_client_secret'))}
                             <input id="adm-oidc-secret" type="password" autocomplete="off" placeholder="${esc(data.oidc_client_secret_hint || t('oidc_secret_placeholder'))}" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
                         </label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_groups_claim'))}
+                            <input id="adm-oidc-groups-claim" value="${esc(data.oidc_groups_claim || 'groups')}" placeholder="groups" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                            <span class="mt-1 block text-[10px] normal-case tracking-normal text-wl-gray">${esc(t('oidc_groups_claim_help'))}</span>
+                        </label>
+                        <label class="block text-xs uppercase tracking-widest text-wl-gray">${esc(t('oidc_admin_groups'))}
+                            <input id="adm-oidc-admin-groups" value="${esc(data.oidc_admin_groups || '')}" placeholder="watchlog-admins" class="mt-1 w-full border border-wl-border px-3 py-2 text-sm">
+                            <span class="mt-1 block text-[10px] normal-case tracking-normal text-wl-gray">${esc(t('oidc_admin_groups_help'))}</span>
+                        </label>
                         <p class="text-[10px] text-wl-gray break-all">${esc(t('oidc_redirect_uri'))}: <code>${esc(window.location.origin + '/api/oauth2-redirect')}</code></p>
                         <p class="text-[10px] text-wl-gray">${esc(t('oidc_help'))}</p>
                     </div>
@@ -1388,6 +1402,8 @@ async function renderAdmin() {
                 oidc_issuer: document.getElementById('adm-oidc-issuer').value.trim(),
                 oidc_client_id: document.getElementById('adm-oidc-client').value.trim(),
                 oidc_client_secret: document.getElementById('adm-oidc-secret').value,
+                oidc_groups_claim: document.getElementById('adm-oidc-groups-claim').value.trim(),
+                oidc_admin_groups: document.getElementById('adm-oidc-admin-groups').value.trim(),
             }});
             try { state.status = await api('/api/status'); } catch { /* ignore */ }
             toast(t('saved'));
