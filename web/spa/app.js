@@ -273,6 +273,7 @@ function renderAuth(mode = 'login', error = '') {
     const magicEnabled = status.auth_magic_link !== false;
     const oidcEnabled = status.auth_oidc === true;
     const oidcName = status.oidc_display_name || 'OIDC';
+    const oidcOnly = oidcEnabled && !passwordEnabled && !magicEnabled;
     const defaultMagic = status.auth_default_login === 'magic';
     const magicPrimary = magicEnabled && (defaultMagic || !passwordEnabled);
 
@@ -311,7 +312,7 @@ function renderAuth(mode = 'login', error = '') {
     } else if (magicEnabled) {
         loginHtml = magicForm;
     } else if (oidcEnabled) {
-        loginHtml = `<p class="text-xs text-center text-wl-gray">${esc(t('oidc_only_hint'))}</p>`;
+        loginHtml = '';
     } else {
         loginHtml = `<p class="text-xs text-center text-wl-gray">${esc(t('no_login_methods'))}</p>`;
     }
@@ -323,9 +324,9 @@ function renderAuth(mode = 'login', error = '') {
             <p class="text-xs uppercase tracking-widest text-wl-gray text-center mb-8">${esc(t('dashboard'))}</p>
             ${error ? `<div class="border border-red-400 text-red-600 text-xs p-3 mb-4">${esc(error)}</div>` : ''}
             ${oidcEnabled ? `
-            <button id="oidc-login" type="button" class="w-full py-2 mb-4 text-xs uppercase tracking-widest bg-black text-white hover:bg-wl-dark transition-colors">${esc(t('oidc_login_prefix'))} ${esc(oidcName)}</button>
-            ${(passwordEnabled || magicEnabled || canRegister) ? `<div class="flex items-center gap-2 mb-6 text-[10px] uppercase tracking-widest text-wl-gray"><span class="flex-1 border-t border-wl-border"></span>${esc(t('or'))}<span class="flex-1 border-t border-wl-border"></span></div>` : ''}` : ''}
-            <div class="flex border border-wl-border mb-6">
+            <button id="oidc-login" type="button" class="w-full py-2 ${oidcOnly ? '' : 'mb-4'} text-xs uppercase tracking-widest bg-black text-white hover:bg-wl-dark transition-colors">${esc(t('oidc_login_prefix'))} ${esc(oidcName)}</button>
+            ${(!oidcOnly && (passwordEnabled || magicEnabled || canRegister)) ? `<div class="flex items-center gap-2 mb-6 text-[10px] uppercase tracking-widest text-wl-gray"><span class="flex-1 border-t border-wl-border"></span>${esc(t('or'))}<span class="flex-1 border-t border-wl-border"></span></div>` : ''}` : ''}
+            ${oidcOnly ? '' : `<div class="flex border border-wl-border mb-6">
                 <button id="tab-login" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'login' ? 'bg-black text-white' : ''}">${esc(t('login'))}</button>
                 ${canRegister ? `<button id="tab-register" class="flex-1 py-2 text-xs uppercase tracking-widest ${mode === 'register' ? 'bg-black text-white' : ''}">${esc(t('register'))}</button>` : ''}
             </div>
@@ -335,7 +336,7 @@ function renderAuth(mode = 'login', error = '') {
                 <input id="reg-email" type="email" placeholder="${esc(t('email_optional'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
                 <input id="reg-password" type="password" required minlength="8" placeholder="${esc(t('password'))}" class="w-full border border-wl-border px-3 py-2 text-sm">
                 <button class="w-full py-2 text-xs uppercase tracking-widest border border-black hover:bg-black hover:text-white transition-colors">${esc(t('register'))}</button>
-            </form>`}
+            </form>`}`}
         </div>
     </div>`;
     document.getElementById('tab-login')?.addEventListener('click', () => renderAuth('login'));
