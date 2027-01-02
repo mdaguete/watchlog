@@ -2853,6 +2853,7 @@ type CLIUser struct {
 	Username string `json:"username"`
 	Email    string `json:"email"`
 	Blocked  bool   `json:"blocked"`
+	IsAdmin  bool   `json:"is_admin"`
 	Shows    int    `json:"shows"`    // followed shows
 	Movies   int    `json:"movies"`   // watched movies
 	Episodes int    `json:"episodes"` // watched episodes
@@ -2860,7 +2861,7 @@ type CLIUser struct {
 
 func (db *DB) ListAllUsers() ([]CLIUser, error) {
 	rows, err := db.conn.Query(`
-		SELECT u.id, u.username, u.email, COALESCE(u.blocked, 0),
+		SELECT u.id, u.username, u.email, COALESCE(u.blocked, 0), COALESCE(u.is_admin, 0),
 			(SELECT COUNT(*) FROM user_shows us WHERE us.user_id = u.id AND us.is_followed = 1),
 			(SELECT COUNT(*) FROM user_movies um WHERE um.user_id = u.id AND um.watched_at != ''),
 			(SELECT COUNT(*) FROM episodes e WHERE e.user_id = u.id)
@@ -2872,11 +2873,12 @@ func (db *DB) ListAllUsers() ([]CLIUser, error) {
 	var users []CLIUser
 	for rows.Next() {
 		var u CLIUser
-		var blocked int
-		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &blocked, &u.Shows, &u.Movies, &u.Episodes); err != nil {
+		var blocked, admin int
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &blocked, &admin, &u.Shows, &u.Movies, &u.Episodes); err != nil {
 			return nil, err
 		}
 		u.Blocked = blocked == 1
+		u.IsAdmin = admin == 1 || u.ID == 1
 		users = append(users, u)
 	}
 	return users, nil
@@ -2892,6 +2894,21 @@ func (db *DB) IsUserBlocked(userID int64) bool {
 		return false
 	}
 	return rec.GetBool("blocked")
+}
+
+func (db *DB) SetUserAdmin(userID int64, admin bool) {
+	_ = db.updateUserField(userID, "is_admin", admin)
+}
+
+func (db *DB) IsUserAdmin(userID int64) bool {
+	if userID == 1 {
+		return true
+	}
+	rec, err := db.app.FindRecordById("users", idStr(userID))
+	if err != nil {
+		return false
+	}
+	return rec.GetBool("is_admin")
 }
 
 func (db *DB) DeleteUser(userID int64) {
